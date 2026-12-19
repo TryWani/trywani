@@ -1,0 +1,276 @@
+package ai.updraft.app.agent
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.content.Intent
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
+import ai.updraft.app.service.HighlightOverlay
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Carries out [Action]s. Must be called off the main thread (gestures block until done).
+ *
+ * Safety rules (adapted from Opensky's review rules, MIT):
+ *  - targets come from the latest snapshot and are re-checked just before input;
+ *    if the element moved or changed, we refuse instead of guessing.
+ *  - no automatic retries of taps or typing.
+ *  - [stopped] is checked before every input; once set, nothing else runs.
+ */
+class Executor(
+    private val service: AccessibilityService,
+    private val overlay: HighlightOverlay,
+) {
+    val stopped = AtomicBoolean(false)
+
+    @Volatile var snapshot: ScreenSnapshot? = null
+        private set
+
+    private val main = Handler(Looper.getMainLooper())
+
+    fun run(action: Action): ActionResult {
+        if (stopped.get() && action !is Action.Read) return ActionResult.fail("stopped by user")
+        return try {
+            when (action) {
+                Action.Read -> read()
+                is Action.Tap -> tap(action.index, long = false)
+                is Action.LongPress -> tap(action.index, long = true)
+                is Action.TapAt -> tapAt(action.x, action.y)
+                is Action.Type -> type(action.index, action.text)
+                is Action.Scroll -> scroll(action.index, action.forward)
+                is Action.Swipe -> swipe(action)
+                is Action.Global -> global(action.name)
+                is Action.Open -> open(action.app)
+                is Action.Wait -> { Thread.sleep(action.ms); ActionResult.ok("waited ${action.ms}ms") }
+                Action.ListApps -> ActionResult.ok(launchableApps().joinToString("\n") { "${it.first} (${it.second})" })
+            }
+        } catch (e: Exception) {
+            ActionResult.fail("${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    private fun read(): ActionResult {
+        val snap = ScreenReader.capture(service)
+        snapshot = snap
+        return ActionResult.ok(snap.toPrompt().trimEnd())
+    }
+
+    // ---- target resolution -------------------------------------------------
+
+    private class Target(val element: UiElement, val node: AccessibilityNodeInfo)
+
+    private fun resolve(index: Int): Target {
+        val snap = snapshot ?: throw IllegalStateException("read the screen first")
+        val element = snap.elements.getOrNull(index) ?: throw IllegalArgumentException("no element [$index] on screen")
+        val node = snap.nodes[index]
+        // Re-check right before input: the screen may have changed since the model looked.
+        if (!node.refresh()) throw IllegalStateException("[$index] is gone; read the screen again")
+        val now = Rect().also(node::getBoundsInScreen)
+        // Text fields change their own text as you type, so only their position is compared.
+        val labelChanged = !node.isEditable &&
+            ScreenReader.ownLabel(node).let { it.isNotEmpty() && !element.label.startsWith(it.take(80)) }
+        if (now != element.bounds || labelChanged) {
+            throw IllegalStateException("[$index] changed since the screen was read; read it again")
+        }
+        if (!node.isVisibleToUser) throw IllegalStateException("[$index] is no longer visible")
+        return Target(element, node)
+    }
+
+    private fun checkNotStopped() {
+        if (stopped.get()) throw IllegalStateException("stopped by user")
+    }
+
+    // ---- actions -----------------------------------------------------------
+
+    private fun tap(index: Int, long: Boolean): ActionResult {
+        val t = resolve(index)
+        if (!t.element.enabled) return ActionResult.fail("[$index] is disabled")
+        highlight(t.element.bounds, if (long) "hold" else "tap")
+        checkNotStopped()
+        // Prefer the semantic action on the node or its nearest clickable parent; it works even
+        // when something is drawn on top. Fall back to a real touch at the centre.
+        val actionId = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
+        var n: AccessibilityNodeInfo? = t.node
+        var hops = 0
+        while (n != null && hops < 4) {
+            val can = if (long) n.isLongClickable else n.isClickable
+            if (can && n.performAction(actionId)) return ActionResult.ok("${if (long) "held" else "tapped"} [$index] ${t.element.label}")
+            n = n.parent
+            hops++
+        }
+        val b = t.element.bounds
+        return if (gesture(b.centerX().toFloat(), b.centerY().toFloat(), duration = if (long) 700 else 60))
+            ActionResult.ok("touched [$index] ${t.element.label}")
+        else ActionResult.fail("tap on [$index] was not delivered")
+    }
+
+    private fun tapAt(x: Int, y: Int): ActionResult {
+        highlight(Rect(x - 40, y - 40, x + 40, y + 40), "tap")
+        checkNotStopped()
+        return if (gesture(x.toFloat(), y.toFloat(), duration = 60)) ActionResult.ok("touched $x,$y")
+        else ActionResult.fail("tap at $x,$y was not delivered")
+    }
+
+    private fun type(index: Int?, text: String): ActionResult {
+        if (index == null) return typeFocused(text)
+        val t = resolve(index)
+        if (!t.node.isEditable) return ActionResult.fail("[$index] is not a text field")
+        highlight(t.element.bounds, "type")
+        checkNotStopped()
+        if (!t.node.isFocused) t.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return if (t.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
+            ActionResult.ok("typed into [$index]")
+        else ActionResult.fail("could not type into [$index]")
+    }
+
+    /**
+     * Types into the field that has keyboard focus. Works even when the field is missing from the
+     * accessibility tree (common in Compose/Flutter apps): first via the focused node, then via
+     * the accessibility input method (Android 13+), which commits text like a keyboard would.
+     */
+    private fun typeFocused(text: String): ActionResult {
+        checkNotStopped()
+        val focused = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (focused != null && focused.isEditable) {
+            val args = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            }
+            if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return ActionResult.ok("typed into focused field")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val connection = service.inputMethod?.currentInputConnection
+            if (connection != null) {
+                connection.commitText(text, 1, null)
+                return ActionResult.ok("typed via keyboard connection")
+            }
+        }
+        return ActionResult.fail("no text field has focus; tap the field first")
+    }
+
+    private fun scroll(index: Int?, forward: Boolean): ActionResult {
+        val dir = if (forward) "down" else "up"
+        val snap = snapshot
+        val target = when {
+            index != null -> resolve(index)
+            snap != null -> snap.elements.withIndex()
+                .filter { it.value.scrollable }
+                .maxByOrNull { it.value.bounds.width() * it.value.bounds.height() }
+                ?.let { resolve(it.index) }
+            else -> null
+        }
+        checkNotStopped()
+        if (target != null) {
+            highlight(target.element.bounds, "scroll $dir")
+            val semantic = if (forward) AccessibilityAction.ACTION_SCROLL_DOWN else AccessibilityAction.ACTION_SCROLL_UP
+            val generic = if (forward) AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+            if (target.node.performAction(semantic.id) || target.node.performAction(generic)) {
+                return ActionResult.ok("scrolled $dir")
+            }
+        }
+        // Fallback: a finger swipe across the middle of the target (or the screen).
+        val area = target?.element?.bounds ?: screenRect()
+        val x = area.centerX()
+        val top = area.top + area.height() / 4
+        val bottom = area.bottom - area.height() / 4
+        val ok = if (forward) swipeGesture(x, bottom, x, top, 350) else swipeGesture(x, top, x, bottom, 350)
+        return if (ok) ActionResult.ok("swiped $dir") else ActionResult.fail("scroll $dir failed")
+    }
+
+    private fun swipe(a: Action.Swipe): ActionResult {
+        checkNotStopped()
+        return if (swipeGesture(a.x1, a.y1, a.x2, a.y2, a.ms)) ActionResult.ok("swiped")
+        else ActionResult.fail("swipe was not delivered")
+    }
+
+    private fun global(name: String): ActionResult {
+        checkNotStopped()
+        val id = when (name) {
+            "back" -> AccessibilityService.GLOBAL_ACTION_BACK
+            "home" -> AccessibilityService.GLOBAL_ACTION_HOME
+            "recents" -> AccessibilityService.GLOBAL_ACTION_RECENTS
+            "notifications" -> AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            "quicksettings" -> AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+            else -> return ActionResult.fail("unknown global action $name")
+        }
+        return if (service.performGlobalAction(id)) ActionResult.ok(name) else ActionResult.fail("$name failed")
+    }
+
+    private fun open(query: String): ActionResult {
+        checkNotStopped()
+        val apps = launchableApps()
+        val q = query.trim().lowercase()
+        val match = apps.firstOrNull { it.second.lowercase() == q }
+            ?: apps.firstOrNull { it.first.lowercase() == q }
+            ?: apps.firstOrNull { it.first.lowercase().startsWith(q) }
+            ?: apps.firstOrNull { it.first.lowercase().contains(q) }
+            ?: return ActionResult.fail("no app called '$query'")
+        val intent = service.packageManager.getLaunchIntentForPackage(match.second)
+            ?: return ActionResult.fail("${match.first} can't be opened")
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        service.startActivity(intent)
+        return ActionResult.ok("opened ${match.first}")
+    }
+
+    /** (label, package) of every app with a launcher icon. */
+    private fun launchableApps(): List<Pair<String, String>> {
+        val pm = service.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return pm.queryIntentActivities(launcher, 0)
+            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+            .filter { it.second != service.packageName }
+            .distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+    }
+
+    // ---- low-level input ---------------------------------------------------
+
+    private fun gesture(x: Float, y: Float, duration: Long): Boolean {
+        val path = Path().apply { moveTo(x, y) }
+        return dispatch(GestureDescription.StrokeDescription(path, 0, duration))
+    }
+
+    private fun swipeGesture(x1: Int, y1: Int, x2: Int, y2: Int, ms: Long): Boolean {
+        val path = Path().apply { moveTo(x1.toFloat(), y1.toFloat()); lineTo(x2.toFloat(), y2.toFloat()) }
+        return dispatch(GestureDescription.StrokeDescription(path, 0, ms.coerceIn(50, 3000)))
+    }
+
+    private fun dispatch(stroke: GestureDescription.StrokeDescription): Boolean {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "gestures must not run on the main thread" }
+        val done = CountDownLatch(1)
+        var completed = false
+        val callback = object : AccessibilityService.GestureResultCallback() {
+            override fun onCompleted(g: GestureDescription) { completed = true; done.countDown() }
+            override fun onCancelled(g: GestureDescription) { done.countDown() }
+        }
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        if (!service.dispatchGesture(gesture, callback, main)) return false
+        done.await(stroke.duration + 2000, TimeUnit.MILLISECONDS)
+        return completed
+    }
+
+    private fun highlight(rect: Rect, label: String) {
+        main.post { overlay.show(rect, label) }
+        Thread.sleep(HIGHLIGHT_LEAD_MS)
+    }
+
+    private fun screenRect(): Rect {
+        val m = service.resources.displayMetrics
+        return Rect(0, 0, m.widthPixels, m.heightPixels)
+    }
+
+    private companion object {
+        /** How long the user sees the target before we act. Tuned for speed later. */
+        const val HIGHLIGHT_LEAD_MS = 180L
+    }
+}

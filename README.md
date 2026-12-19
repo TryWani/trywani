@@ -1,0 +1,54 @@
+# Updraft
+
+Voice + screen agent for Android: say what you want, Updraft reads the screen and taps, types and scrolls for you.
+
+## Status: step 2 — agent loop works (text tasks, Gemini Flash-Lite)
+
+- `agent/ScreenReader.kt` turns the accessibility tree into a numbered list the model will read.
+- `agent/Executor.kt` runs actions (tap, type, scroll, swipe, back/home, open app) with safety checks:
+  targets are re-checked right before input, no automatic retries, a stop flag blocks all input.
+- `service/HighlightOverlay.kt` shows what is about to be touched.
+- Kill switch: press **Volume Down** while Updraft is acting.
+
+## Build & run (emulator)
+
+```bash
+export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+./gradlew assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+# enable the service (emulator / dev only; on a phone use Settings > Accessibility > Updraft)
+adb shell settings put secure enabled_accessibility_services ai.updraft.app/ai.updraft.app.service.UpdraftService
+```
+
+Drive it from the PC (debug builds only):
+
+```bash
+scripts/ud.sh read
+scripts/ud.sh "open Settings"
+scripts/ud.sh "tap 0"
+scripts/ud.sh "type 1 battery"
+scripts/ud.sh "scroll down"
+scripts/ud.sh back
+scripts/ud.sh stop     # / resume
+scripts/task.sh "turn on dark mode"   # run a whole task, prints each agent step
+scripts/ud.sh allow    # / deny — answer a pending confirmation
+```
+
+Model key (debug): `adb shell am broadcast -a ai.updraft.SETKEY -p ai.updraft.app --es key "$KEY"`,
+or paste it in the app. Default model `gemini-flash-lite-latest` with minimal thinking (~0.5–1.5s/step);
+full Flash took 20–60s/step on the free tier.
+
+## Roadmap
+
+1. ✅ Eyes + hands (accessibility service, overlay, debug bridge)
+2. ✅ Agent loop: screen → Gemini → action → verify, Allow/Deny gate, floating Stop
+   - "turn on dark mode": 4 steps, 6.5s · "text 5551234 saying hi": 9 steps, asks before Send
+3. Voice: push-to-talk, then realtime
+4. Safety gate: confirm before send / pay / delete; floating stop button
+5. Speed: tree diffing, streaming actions, fast decision model
+6. iOS guide-mode companion
+
+## Licensing rule
+
+Only copy code from MIT / Apache-2.0 projects and record it in `THIRD_PARTY_NOTICES.md`.
+Never copy from GPL / AGPL / non-commercial projects (e.g. Blurr, mobilerun-portal, droid, Open-Interface).

@@ -1,0 +1,74 @@
+package ai.updraft.app.agent
+
+/** Everything the agent can do on the phone. The model will emit these, one per line. */
+sealed interface Action {
+    data object Read : Action
+    data class Tap(val index: Int) : Action
+    data class LongPress(val index: Int) : Action
+    data class TapAt(val x: Int, val y: Int) : Action
+    /** [index] null = type into whatever field has keyboard focus. */
+    data class Type(val index: Int?, val text: String) : Action
+    data class Scroll(val index: Int?, val forward: Boolean) : Action
+    data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long = 300) : Action
+    data class Global(val name: String) : Action
+    data class Open(val app: String) : Action
+    data class Wait(val ms: Long) : Action
+    data object ListApps : Action
+
+    companion object {
+        private val GLOBALS = setOf("back", "home", "recents", "notifications", "quicksettings")
+
+        /**
+         * Parses one command line, e.g. `tap 14`, `type 3 hello`, `scroll down`, `open YouTube`.
+         * Throws [IllegalArgumentException] with a readable message on bad input.
+         */
+        fun parse(line: String): Action {
+            val parts = line.trim().split(Regex("\\s+"), limit = 2)
+            val verb = parts[0].lowercase()
+            val rest = parts.getOrElse(1) { "" }.trim()
+            fun ints(n: Int): List<Int> {
+                val nums = rest.split(Regex("\\s+")).filter { it.isNotEmpty() }.map {
+                    it.toIntOrNull() ?: throw IllegalArgumentException("'$it' is not a number")
+                }
+                require(nums.size >= n) { "$verb needs $n number(s)" }
+                return nums
+            }
+            return when (verb) {
+                "read", "dump" -> Read
+                "tap", "click" -> Tap(ints(1)[0])
+                "longpress", "hold" -> LongPress(ints(1)[0])
+                "tapxy", "tapat" -> ints(2).let { TapAt(it[0], it[1]) }
+                "type" -> {
+                    require(rest.isNotEmpty()) { "type needs text" }
+                    val (first, after) = rest.split(Regex("\\s+"), limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+                    // "type 3 hello" targets element 3; "type hello" types into the focused field.
+                    val idx = first.toIntOrNull()
+                    if (idx != null && after.isNotEmpty()) Type(idx, after) else Type(null, rest)
+                }
+                "scroll" -> {
+                    val words = rest.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                    val index = words.firstOrNull()?.toIntOrNull()
+                    val dir = words.lastOrNull { it.toIntOrNull() == null } ?: "down"
+                    require(dir in setOf("down", "up", "forward", "back", "backward")) { "scroll direction must be up or down" }
+                    Scroll(index, forward = dir == "down" || dir == "forward")
+                }
+                "swipe" -> ints(4).let { Swipe(it[0], it[1], it[2], it[3], it.getOrNull(4)?.toLong() ?: 300) }
+                in GLOBALS -> Global(verb)
+                "open", "launch" -> {
+                    require(rest.isNotEmpty()) { "open needs an app name" }
+                    Open(rest)
+                }
+                "wait" -> Wait(ints(1)[0].toLong().coerceIn(0, 10_000))
+                "apps" -> ListApps
+                else -> throw IllegalArgumentException("unknown command '$verb'")
+            }
+        }
+    }
+}
+
+data class ActionResult(val ok: Boolean, val message: String) {
+    companion object {
+        fun ok(msg: String) = ActionResult(true, msg)
+        fun fail(msg: String) = ActionResult(false, msg)
+    }
+}

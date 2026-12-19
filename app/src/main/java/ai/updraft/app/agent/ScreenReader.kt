@@ -1,0 +1,168 @@
+package ai.updraft.app.agent
+
+import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
+
+/** One thing on screen the model can refer to by [index]. */
+data class UiElement(
+    val index: Int,
+    val role: String,
+    val label: String,
+    val viewId: String?,
+    val bounds: Rect,
+    val clickable: Boolean,
+    val editable: Boolean,
+    val scrollable: Boolean,
+    val checkable: Boolean,
+    val checked: Boolean,
+    val focused: Boolean,
+    val enabled: Boolean,
+    val packageName: String,
+) {
+    /** Identity used to check the target is still the same thing just before acting. */
+    val fingerprint: String get() = "$role|$viewId|$label|${bounds.flattenToString()}"
+
+    fun toLine(): String = buildString {
+        append('[').append(index).append("] ").append(role)
+        if (label.isNotEmpty()) append(" \"").append(label).append('"')
+        viewId?.substringAfter(":id/")?.let { append(" #").append(it) }
+        append(" @").append(bounds.centerX()).append(',').append(bounds.centerY())
+        val flags = buildList {
+            if (clickable) add("tap")
+            if (editable) add("edit")
+            if (scrollable) add("scroll")
+            if (checkable) add(if (checked) "on" else "off")
+            if (focused) add("focused")
+            if (!enabled) add("disabled")
+        }
+        if (flags.isNotEmpty()) append(" {").append(flags.joinToString(",")).append('}')
+    }
+}
+
+/**
+ * A frozen reading of the screen. Element indices are only valid for this snapshot;
+ * the executor re-checks each target against its fingerprint before acting.
+ */
+class ScreenSnapshot(
+    val foregroundPackage: String?,
+    val elements: List<UiElement>,
+    internal val nodes: List<AccessibilityNodeInfo>,
+    val keyboardOpen: Boolean = false,
+    val takenAtMs: Long = System.currentTimeMillis(),
+) {
+    fun toPrompt(): String = buildString {
+        append("app: ").append(foregroundPackage ?: "unknown")
+        if (keyboardOpen) append(" (keyboard open)")
+        append('\n')
+        elements.forEach { append(it.toLine()).append('\n') }
+    }
+}
+
+object ScreenReader {
+    private const val MAX_LABEL = 80
+    private const val MAX_ELEMENTS = 300
+
+    fun capture(service: AccessibilityService): ScreenSnapshot {
+        val elements = ArrayList<UiElement>()
+        val nodes = ArrayList<AccessibilityNodeInfo>()
+        val ownPackage = service.packageName
+
+        // Top-most windows first so dialogs/keyboards come before what they cover.
+        val windows = service.windows
+            .filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .sortedByDescending { it.layer }
+        // The keyboard is skipped: we type with ACTION_SET_TEXT, and its ~40 keys would drown
+        // the real content. We only note that it is open.
+        val keyboardOpen = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val contentWindows = windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        val roots = contentWindows.mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+
+        val foreground = contentWindows
+            .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName != ownPackage }
+            ?.root?.packageName?.toString()
+        for (root in roots) {
+            val pkg = root.packageName?.toString() ?: continue
+            if (pkg == ownPackage) continue
+            walk(root, elements, nodes)
+            if (elements.size >= MAX_ELEMENTS) break
+        }
+        return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen)
+    }
+
+    private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>) {
+        if (out.size >= MAX_ELEMENTS || !node.isVisibleToUser) return
+        val bounds = Rect().also(node::getBoundsInScreen)
+        if (bounds.width() > 0 && bounds.height() > 0) {
+            val actionable = node.isClickable || node.isLongClickable || node.isEditable ||
+                node.isScrollable || node.isCheckable
+            val ownText = ownLabel(node)
+            // Keep things you can act on, plus plain text that gives context.
+            // Text inside a tappable parent is folded into that parent's label instead.
+            if (actionable || (ownText.isNotEmpty() && !hasActionableAncestor(node))) {
+                val label = if (ownText.isNotEmpty()) ownText else descendantText(node)
+                out += UiElement(
+                    index = out.size,
+                    role = role(node),
+                    label = label.take(MAX_LABEL),
+                    viewId = node.viewIdResourceName,
+                    bounds = bounds,
+                    clickable = node.isClickable || node.isLongClickable,
+                    editable = node.isEditable,
+                    scrollable = node.isScrollable,
+                    checkable = node.isCheckable,
+                    checked = node.isChecked,
+                    focused = node.isFocused,
+                    enabled = node.isEnabled,
+                    packageName = node.packageName?.toString().orEmpty(),
+                )
+                nodes += node
+            }
+        }
+        for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, out, nodes) }
+    }
+
+    internal fun ownLabel(node: AccessibilityNodeInfo): String =
+        listOfNotNull(node.text, node.contentDescription, node.hintText.takeIf { node.text.isNullOrEmpty() })
+            .map { it.toString().replace('\n', ' ').trim() }
+            .firstOrNull { it.isNotEmpty() }
+            .orEmpty()
+
+    private fun descendantText(node: AccessibilityNodeInfo, depth: Int = 0): String {
+        if (depth > 4) return ""
+        val parts = ArrayList<String>()
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val text = ownLabel(child).ifEmpty { descendantText(child, depth + 1) }
+            if (text.isNotEmpty()) parts += text
+            if (parts.size == 3) break
+        }
+        return parts.joinToString(" · ")
+    }
+
+    private fun hasActionableAncestor(node: AccessibilityNodeInfo): Boolean {
+        var p = node.parent
+        var hops = 0
+        while (p != null && hops < 6) {
+            if (p.isClickable || p.isLongClickable) return true
+            p = p.parent
+            hops++
+        }
+        return false
+    }
+
+    private fun role(node: AccessibilityNodeInfo): String {
+        val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
+        return when {
+            node.isEditable -> "Input"
+            node.isCheckable && cls.contains("Switch") -> "Switch"
+            node.isCheckable -> "Checkbox"
+            cls.contains("Button") -> "Button"
+            cls.contains("Image") -> if (node.isClickable) "ImageButton" else "Image"
+            cls.contains("RecyclerView") || cls.contains("ListView") || cls.contains("ScrollView") -> "List"
+            cls.contains("TextView") -> if (node.isClickable) "Button" else "Text"
+            else -> cls
+        }
+    }
+}
