@@ -7,3 +7,8 @@ interface ModelClient {
 }
 
 class ModelException(message: String, val retryable: Boolean = false) : Exception(message)
+
+/** Turns recorded speech (WAV) into text. Returns "" when nothing was said. */
+interface Transcriber {
+    fun transcribe(wav: ByteArray): String
+}

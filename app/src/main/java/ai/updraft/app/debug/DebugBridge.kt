@@ -35,6 +35,14 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
                 write("key saved (${Prefs(service).geminiModel})")
                 return
             }
+            ACTION_VOICE -> {
+                // Plays the role of the mic: files/voice.wav (16 kHz mono WAV) → transcribe → task.
+                val wav = File(service.filesDir, "voice.wav").takeIf { it.exists() }?.readBytes()
+                    ?: run { write("FAIL no files/voice.wav"); return }
+                write("RUNNING voice")
+                service.handleVoice(wav) { r -> write((if (r.ok) "DONE " else "ENDED ") + "(${r.steps} steps) " + r.message) }
+                return
+            }
             ACTION_ASK -> {
                 val goal = intent.getStringExtra("goal") ?: return
                 Log.i(UpdraftService.TAG, "ask: $goal")
@@ -67,13 +75,14 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
         const val ACTION_ALLOW = "ai.updraft.ALLOW"
         const val ACTION_DENY = "ai.updraft.DENY"
         const val ACTION_SETKEY = "ai.updraft.SETKEY"
+        const val ACTION_VOICE = "ai.updraft.VOICE"
 
         fun registerIfDebuggable(service: UpdraftService): DebugBridge? {
             val debuggable = service.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             if (!debuggable) return null
             val bridge = DebugBridge(service)
             val filter = IntentFilter().apply {
-                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY).forEach(::addAction)
+                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE).forEach(::addAction)
             }
             service.registerReceiver(bridge, filter, Context.RECEIVER_EXPORTED)
             return bridge

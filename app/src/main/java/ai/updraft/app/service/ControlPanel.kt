@@ -17,7 +17,11 @@ import android.widget.TextView
  * Allow / Deny card for risky steps. Touchable, so it sits at the top edge to stay out of
  * the way of bottom navigation. All methods must be called on the main thread.
  */
-class ControlPanel(private val service: AccessibilityService, private val onStop: () -> Unit) {
+class ControlPanel(
+    private val service: AccessibilityService,
+    private val isActive: () -> Boolean,
+    private val onStop: () -> Unit,
+) {
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val dp = service.resources.displayMetrics.density
     private var root: LinearLayout? = null
@@ -80,6 +84,8 @@ class ControlPanel(private val service: AccessibilityService, private val onStop
     fun show(text: String) {
         val card = root ?: return
         status.text = text
+        // Stop only makes sense while something is running.
+        stop.visibility = if (isActive()) View.VISIBLE else View.GONE
         card.visibility = View.VISIBLE
     }
 

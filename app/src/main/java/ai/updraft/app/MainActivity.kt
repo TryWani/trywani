@@ -1,6 +1,8 @@
 package ai.updraft.app
 
+import android.Manifest
 import android.app.Activity
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -96,6 +98,9 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+        }
         status.text = if (UpdraftService.instance != null) "● Service is on" else "○ Service is off — turn on Updraft in accessibility settings"
     }
 }

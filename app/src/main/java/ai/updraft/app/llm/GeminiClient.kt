@@ -1,5 +1,6 @@
 package ai.updraft.app.llm
 
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -13,22 +14,37 @@ class GeminiClient(
     private val model: String = DEFAULT_MODEL,
     /** "minimal" | "low" | "medium" | "high", or null for the model default. Lower = faster. */
     private val thinkingLevel: String? = "minimal",
-) : ModelClient {
+) : ModelClient, Transcriber {
     /** Set once the model tells us it doesn't accept our thinking level. */
     @Volatile private var thinkingUnsupported = false
 
     override val name: String get() = "gemini/$model"
 
-    override fun complete(system: String, user: String): String = try {
-        request(system, user, if (thinkingUnsupported) null else thinkingLevel)
+    override fun complete(system: String, user: String): String =
+        withThinkingFallback { request(system, JSONArray().put(JSONObject().put("text", user)), it) }
+
+    /** Speech → text. Gemini hears the audio directly, so Hindi, Hinglish and mixed speech all work. */
+    override fun transcribe(wav: ByteArray): String {
+        val parts = JSONArray()
+            .put(JSONObject().put("inlineData", JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", Base64.encodeToString(wav, Base64.NO_WRAP))))
+            .put(JSONObject().put("text", "Transcribe this voice command."))
+        val reply = withThinkingFallback { request(TRANSCRIBE_PROMPT, parts, it) }
+        return runCatching { JSONObject(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1)).optString("text") }
+            .getOrDefault("").trim()
+    }
+
+    private fun withThinkingFallback(call: (String?) -> String): String = try {
+        call(if (thinkingUnsupported) null else thinkingLevel)
     } catch (e: ModelException) {
         if (thinkingLevel != null && !thinkingUnsupported && e.message.orEmpty().contains("hinking")) {
             thinkingUnsupported = true
-            request(system, user, null)
+            call(null)
         } else throw e
     }
 
-    private fun request(system: String, user: String, thinking: String?): String {
+    private fun request(system: String, userParts: JSONArray, thinking: String?): String {
         val config = JSONObject()
             .put("responseMimeType", "application/json")
             .put("temperature", 0.2)
@@ -37,7 +53,7 @@ class GeminiClient(
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
             .put("contents", JSONArray().put(
-                JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", user)))
+                JSONObject().put("role", "user").put("parts", userParts)
             ))
             .put("generationConfig", config)
 
@@ -84,5 +100,12 @@ class GeminiClient(
          * on the free tier (Dec 2026), which is unusable for a live agent. Override in settings.
          */
         const val DEFAULT_MODEL = "gemini-flash-lite-latest"
+
+        private val TRANSCRIBE_PROMPT = """
+            You transcribe short voice commands spoken to a phone assistant.
+            Reply with JSON only: {"text": "<exactly what was said>"}.
+            Keep the speaker's language (Hindi, Hinglish, English...); write Hindi in the script they'd type.
+            If there is no clear speech (silence, noise), reply {"text": ""}. Never invent words.
+        """.trimIndent()
     }
 }

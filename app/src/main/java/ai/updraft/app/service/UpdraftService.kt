@@ -1,6 +1,8 @@
 package ai.updraft.app.service
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
+import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -15,6 +17,8 @@ import ai.updraft.app.agent.AgentHost
 import ai.updraft.app.agent.Executor
 import ai.updraft.app.agent.TaskResult
 import ai.updraft.app.debug.DebugBridge
+import ai.updraft.app.voice.Speaker
+import ai.updraft.app.voice.VoiceRecorder
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -37,11 +41,23 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private val main = Handler(Looper.getMainLooper())
     private var debugBridge: DebugBridge? = null
     private val busy = AtomicBoolean(false)
+    /** True from the moment a task (typed or spoken) is accepted until it finishes. */
+    private val taskActive = AtomicBoolean(false)
     private val lastScreenChange = AtomicLong(0)
+    private lateinit var bubble: MicBubble
+    private lateinit var speaker: Speaker
+    private val recorder = VoiceRecorder { level -> main.post { bubble.setLevel(level) } }
 
     override fun onServiceConnected() {
         overlay = HighlightOverlay(this).also { it.attach() }
-        panel = ControlPanel(this) { stop() }.also { it.attach() }
+        panel = ControlPanel(this, isActive = { taskActive.get() || recorder.isRecording }) { stop() }.also { it.attach() }
+        speaker = Speaker(this)
+        bubble = MicBubble(this, object : MicBubble.Listener {
+            override fun onHoldStart() = startListening()
+            override fun onHoldEnd() = finishListening()
+            override fun onStopTapped() = stop()
+            override fun isBusy() = taskActive.get()
+        }).also { it.attach() }
         executor = Executor(this, overlay)
         worker = Executors.newSingleThreadExecutor { r -> Thread(r, "updraft-actions") }
         debugBridge = DebugBridge.registerIfDebuggable(this)
@@ -64,29 +80,118 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     /** Run a natural-language task with the configured model. [onDone] is called on the worker thread. */
     fun runTask(goal: String, onDone: (TaskResult) -> Unit): Future<*>? {
-        val model = Prefs(this).modelClient()
-        if (model == null) {
+        if (Prefs(this).modelClient() == null) {
             onDone(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0))
             return null
         }
-        return worker.submit {
-            busy.set(true)
-            executor.stopped.set(false)
+        if (!taskActive.compareAndSet(false, true)) {
+            onDone(TaskResult(false, "Already working on something.", 0))
+            return null
+        }
+        executor.stopped.set(false)
+        main.post { bubble.setState(MicBubble.State.WORKING) }
+        return worker.submit { guarded { onDone(executeTask(goal, speak = false)) } }
+    }
+
+    /** Runs on the worker thread. Clears [taskActive] when done. */
+    private fun executeTask(goal: String, speak: Boolean): TaskResult {
+        val model = Prefs(this).modelClient()
+            ?: return finishTask(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0), speak, 0.0)
+        busy.set(true)
+        val started = SystemClock.elapsedRealtime()
+        main.post { panel.show("Starting…") }
+        val result = try {
+            Agent(model, executor, this).run(goal)
+        } catch (e: Exception) {
+            Log.e(TAG, "task crashed", e)
+            TaskResult(false, "Something went wrong: ${e.message}", 0)
+        } finally {
+            busy.set(false)
+        }
+        return finishTask(result, speak, (SystemClock.elapsedRealtime() - started) / 1000.0)
+    }
+
+    private fun finishTask(result: TaskResult, speak: Boolean, secs: Double): TaskResult {
+        // Never pass model text through format(): a "%" in the answer would crash it.
+        Log.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, ${"%.1f".format(secs)}s: ${result.message}")
+        taskActive.set(false)
+        main.post {
+            bubble.setState(MicBubble.State.IDLE)
+            panel.show((if (result.ok) "✓ " else "") + result.message)
+        }
+        main.postDelayed({ if (!taskActive.get()) panel.hide() }, 6000)
+        if (speak) speaker.say(result.message)
+        return result
+    }
+
+    // ---- voice -------------------------------------------------------------
+
+    private fun startListening() {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            panel.show("Open Updraft and allow the microphone")
+            main.postDelayed({ if (!taskActive.get()) panel.hide() }, 4000)
+            return
+        }
+        speaker.silence()
+        if (!recorder.start()) {
+            panel.show("Couldn't start the microphone")
+            return
+        }
+        bubble.setState(MicBubble.State.LISTENING)
+        panel.show("Listening… release to send")
+    }
+
+    private fun finishListening() {
+        if (!recorder.isRecording) return
+        val wav = recorder.stop()
+        if (wav == null) {
+            bubble.setState(MicBubble.State.IDLE)
+            panel.show("Hold the mic while you talk")
+            main.postDelayed({ if (!taskActive.get()) panel.hide() }, 3000)
+            return
+        }
+        handleVoice(wav)
+    }
+
+    /** Speech → text → task. Also used by the debug bridge with a WAV file. */
+    fun handleVoice(wav: ByteArray, onDone: (TaskResult) -> Unit = {}) {
+        val model = Prefs(this).modelClient()
+        if (model == null) {
+            main.post { panel.show("Add a Gemini API key in the Updraft app first."); bubble.setState(MicBubble.State.IDLE) }
+            onDone(TaskResult(false, "no key", 0))
+            return
+        }
+        if (!taskActive.compareAndSet(false, true)) { onDone(TaskResult(false, "Already working on something.", 0)); return }
+        executor.stopped.set(false)
+        main.post { bubble.setState(MicBubble.State.WORKING); panel.show("Got it…") }
+        worker.submit { guarded {
             val started = SystemClock.elapsedRealtime()
-            main.post { panel.show("Starting…") }
-            val result = try {
-                Agent(model, executor, this).run(goal)
+            val heard = try {
+                model.transcribe(wav)
             } catch (e: Exception) {
-                Log.e(TAG, "task crashed", e)
-                TaskResult(false, "Something went wrong: ${e.message}", 0)
-            } finally {
-                busy.set(false)
+                Log.w(TAG, "transcribe failed: ${e.message}")
+                onDone(finishTask(TaskResult(false, "Couldn't hear that: ${e.message}", 0), speak = false, secs = 0.0))
+                return@guarded
             }
-            val secs = (SystemClock.elapsedRealtime() - started) / 1000.0
-            Log.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, %.1fs: ${result.message}".format(secs))
-            main.post { panel.show((if (result.ok) "✓ " else "") + result.message) }
-            main.postDelayed({ if (!busy.get()) panel.hide() }, 6000)
-            onDone(result)
+            Log.i(TAG, "heard (${SystemClock.elapsedRealtime() - started}ms): \"$heard\"")
+            if (heard.isBlank()) {
+                onDone(finishTask(TaskResult(false, "I didn't catch that.", 0), speak = true, secs = 0.0))
+                return@guarded
+            }
+            main.post { panel.show("“${heard.take(60)}”") }
+            onDone(executeTask(heard, speak = true))
+        } }
+    }
+
+    /** Runs a task job so that no crash can leave Updraft stuck in "working". */
+    private inline fun guarded(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: Throwable) {
+            Log.e(TAG, "task job crashed", e)
+            busy.set(false)
+            taskActive.set(false)
+            main.post { bubble.setState(MicBubble.State.IDLE); panel.show("Something went wrong — try again") }
         }
     }
 
@@ -130,6 +235,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     /** Stops whatever is running and blocks further input until [resume]. */
     fun stop() {
+        if (recorder.isRecording) recorder.stop()
+        speaker.silence()
         executor.stopped.set(true)
         main.post { panel.reply(false); panel.show("Stopped") }
         main.postDelayed({ if (!busy.get()) panel.hide() }, 3000)
@@ -142,7 +249,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     /** Kill switch: pressing Volume Down while Updraft is acting stops it. */
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && busy.get()) {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && taskActive.get()) {
             if (event.action == KeyEvent.ACTION_DOWN) stop()
             return true
         }
@@ -162,6 +269,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
         debugBridge?.let { runCatching { unregisterReceiver(it) } }
         if (::overlay.isInitialized) overlay.detach()
         if (::panel.isInitialized) panel.detach()
+        if (::bubble.isInitialized) bubble.detach()
+        if (::speaker.isInitialized) speaker.shutdown()
+        recorder.stop()
         if (::worker.isInitialized) worker.shutdownNow()
         super.onDestroy()
     }

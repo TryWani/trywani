@@ -2,7 +2,7 @@
 
 Voice + screen agent for Android: say what you want, Updraft reads the screen and taps, types and scrolls for you.
 
-## Status: step 2 — agent loop works (text tasks, Gemini Flash-Lite)
+## Status: step 3 — voice works (hold the floating mic, speak, it does it and answers aloud)
 
 - `agent/ScreenReader.kt` turns the accessibility tree into a numbered list the model will read.
 - `agent/Executor.kt` runs actions (tap, type, scroll, swipe, back/home, open app) with safety checks:
@@ -32,6 +32,7 @@ scripts/ud.sh back
 scripts/ud.sh stop     # / resume
 scripts/task.sh "turn on dark mode"   # run a whole task, prints each agent step
 scripts/ud.sh allow    # / deny — answer a pending confirmation
+scripts/voice.sh cmd.wav               # feed a 16 kHz mono WAV as if spoken into the mic bubble
 ```
 
 Model key (debug): `adb shell am broadcast -a ai.updraft.SETKEY -p ai.updraft.app --es key "$KEY"`,
@@ -43,7 +44,9 @@ full Flash took 20–60s/step on the free tier.
 1. ✅ Eyes + hands (accessibility service, overlay, debug bridge)
 2. ✅ Agent loop: screen → Gemini → action → verify, Allow/Deny gate, floating Stop
    - "turn on dark mode": 4 steps, 6.5s · "text 5551234 saying hi": 9 steps, asks before Send
-3. Voice: push-to-talk, then realtime
+3. ✅ Voice: floating mic bubble (hold to talk), Gemini speech-to-text (~1.5–2s), spoken replies
+   - "open settings and tell me how much storage is used" → spoken answer in ~5s total
+   - Next: always-listening / realtime (Gemini Live), Hindi + Hinglish testing
 4. Safety gate: confirm before send / pay / delete; floating stop button
 5. Speed: tree diffing, streaming actions, fast decision model
 6. iOS guide-mode companion
