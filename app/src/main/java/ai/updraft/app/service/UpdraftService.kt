@@ -101,7 +101,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val started = SystemClock.elapsedRealtime()
         main.post { panel.show("Starting…") }
         val result = try {
-            Agent(model, executor, this).run(goal)
+            Agent(model, executor, this, trace = traceWriter(goal)).run(goal)
         } catch (e: Exception) {
             Log.e(TAG, "task crashed", e)
             TaskResult(false, "Something went wrong: ${e.message}", 0)
@@ -122,6 +122,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
         main.postDelayed({ if (!taskActive.get()) panel.hide() }, 6000)
         if (speak) speaker.say(result.message)
         return result
+    }
+
+    /** Debug builds: keep the last task's full prompts/replies in files/trace.txt. */
+    private fun traceWriter(goal: String): ((String) -> Unit)? {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
+        val file = java.io.File(filesDir, "trace.txt").apply { writeText("GOAL: $goal\n") }
+        return { text -> file.appendText(text + "\n") }
     }
 
     // ---- voice -------------------------------------------------------------
@@ -204,9 +211,10 @@ class UpdraftService : AccessibilityService(), AgentHost {
         if (changeSince != null) {
             while (lastScreenChange.get() <= changeSince && SystemClock.uptimeMillis() - start < 1500) Thread.sleep(30)
         }
-        // 2) Then wait for 300ms of quiet (animations done), capped at 2.5s overall.
-        while (SystemClock.uptimeMillis() - start < 2500) {
-            if (SystemClock.uptimeMillis() - lastScreenChange.get() >= 300) return
+        // 2) Then wait for 200ms of quiet, capped at 1.2s: the agent's stable-screen check
+        //    (two identical reads) does the precise part, so this only skips obvious motion.
+        while (SystemClock.uptimeMillis() - start < 1200) {
+            if (SystemClock.uptimeMillis() - lastScreenChange.get() >= 200) return
             Thread.sleep(40)
         }
     }

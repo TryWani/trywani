@@ -33,6 +33,7 @@ scripts/ud.sh stop     # / resume
 scripts/task.sh "turn on dark mode"   # run a whole task, prints each agent step
 scripts/ud.sh allow    # / deny — answer a pending confirmation
 scripts/voice.sh cmd.wav               # feed a 16 kHz mono WAV as if spoken into the mic bubble
+scripts/bench.sh [task...]             # benchmark; per-task logs + traces in build/bench/
 ```
 
 Model key (debug): `adb shell am broadcast -a ai.updraft.SETKEY -p ai.updraft.app --es key "$KEY"`,
@@ -48,7 +49,11 @@ full Flash took 20–60s/step on the free tier.
    - "open settings and tell me how much storage is used" → spoken answer in ~5s total
    - Next: always-listening / realtime (Gemini Live), Hindi + Hinglish testing
 4. Safety gate: confirm before send / pay / delete; floating stop button
-5. Speed: tree diffing, streaming actions, fast decision model
+5. ✅ Reliability + speed pass (benchmark: `scripts/bench.sh`, 7 real tasks checked against device state)
+   - before: 5/7 passed, 5.6 steps, 14.0s avg · after: 7/7 passed (twice), ~4.5 steps, ~12s avg
+   - stable-screen reads (no mid-animation reads), moved-target re-find, 1–4 actions per model call,
+     "screen changed?" feedback, slider control (`set N value`), verified typing, model rotation on
+     free-tier rate limits, full prompt traces in files/trace.txt (debug)
 6. iOS guide-mode companion
 
 ## Licensing rule

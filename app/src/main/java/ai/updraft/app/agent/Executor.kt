@@ -46,6 +46,7 @@ class Executor(
                 is Action.TapAt -> tapAt(action.x, action.y)
                 is Action.Type -> type(action.index, action.text)
                 is Action.Scroll -> scroll(action.index, action.forward)
+                is Action.SetValue -> setValue(action.index, action.value)
                 is Action.Swipe -> swipe(action)
                 is Action.Global -> global(action.name)
                 is Action.Open -> open(action.app)
@@ -70,6 +71,29 @@ class Executor(
     private fun resolve(index: Int): Target {
         val snap = snapshot ?: throw IllegalStateException("read the screen first")
         val element = snap.elements.getOrNull(index) ?: throw IllegalArgumentException("no element [$index] on screen")
+        return try {
+            check(snap, index, element)
+        } catch (e: IllegalStateException) {
+            refind(element) ?: throw e
+        }
+    }
+
+    /**
+     * The target moved (e.g. a page was still sliding in). If the fresh screen has exactly one
+     * element with the same role, label and id, it is the same thing in a new place: use that.
+     * Anything else (gone, relabeled, ambiguous) still refuses.
+     */
+    private fun refind(old: UiElement): Target? {
+        if (old.label.isEmpty() && old.viewId == null) return null
+        val fresh = ScreenReader.capture(service)
+        val matches = fresh.elements.filter { it.role == old.role && it.label == old.label && it.viewId == old.viewId }
+        val match = matches.singleOrNull() ?: return null
+        // Deliberately keep [snapshot] as the model saw it: later actions in the same batch use
+        // indices from that screen, and must not be silently re-pointed at the fresh one.
+        return Target(match, fresh.nodes[match.index])
+    }
+
+    private fun check(snap: ScreenSnapshot, index: Int, element: UiElement): Target {
         val node = snap.nodes[index]
         // Re-check right before input: the screen may have changed since the model looked.
         if (!node.refresh()) throw IllegalStateException("[$index] is gone; read the screen again")
@@ -148,14 +172,35 @@ class Executor(
             }
             if (focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return ActionResult.ok("typed into focused field")
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        // The keyboard connection only reaches a real text box when the keyboard is showing.
+        val keyboardUp = service.windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        if (keyboardUp && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val connection = service.inputMethod?.currentInputConnection
             if (connection != null) {
                 connection.commitText(text, 1, null)
+                // We can't read the result back from the connection; check the focused box when it
+                // is visible to accessibility, otherwise trust the keyboard and let the model see.
+                Thread.sleep(150)
+                val now = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.text?.toString()
+                if (now != null && !now.contains(text)) return ActionResult.fail("typing didn't reach the text box")
                 return ActionResult.ok("typed via keyboard connection")
             }
         }
-        return ActionResult.fail("no text field has focus; tap the field first")
+        return ActionResult.fail("no text box has focus (keyboard is closed); tap the text box first - use tapxy if it isn't listed")
+    }
+
+    private fun setValue(index: Int, value: Float): ActionResult {
+        val t = resolve(index)
+        val range = t.node.rangeInfo ?: return ActionResult.fail("[$index] is not a slider")
+        val v = value.coerceIn(range.min, range.max)
+        highlight(t.element.bounds, "set ${v.toInt()}")
+        checkNotStopped()
+        val args = Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, v) }
+        if (!t.node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)) {
+            return ActionResult.fail("slider [$index] did not accept a value")
+        }
+        t.node.refresh()
+        return ActionResult.ok("slider [$index] now ${t.node.rangeInfo?.current ?: v}")
     }
 
     private fun scroll(index: Int?, forward: Boolean): ActionResult {
@@ -219,7 +264,16 @@ class Executor(
             ?: return ActionResult.fail("${match.first} can't be opened")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         service.startActivity(intent)
-        return ActionResult.ok("opened ${match.first}")
+        // Wait (up to 5s) until the app is actually in front, so the next screen read shows it.
+        val deadline = System.currentTimeMillis() + 5000
+        while (System.currentTimeMillis() < deadline) {
+            if (stopped.get()) return ActionResult.fail("stopped by user")
+            if (service.rootInActiveWindow?.packageName?.toString() == match.second) {
+                return ActionResult.ok("opened ${match.first}")
+            }
+            Thread.sleep(100)
+        }
+        return ActionResult.ok("asked ${match.first} to open (still loading)")
     }
 
     /** (label, package) of every app with a launcher icon. */
@@ -271,6 +325,6 @@ class Executor(
 
     private companion object {
         /** How long the user sees the target before we act. Tuned for speed later. */
-        const val HIGHLIGHT_LEAD_MS = 180L
+        const val HIGHLIGHT_LEAD_MS = 120L
     }
 }

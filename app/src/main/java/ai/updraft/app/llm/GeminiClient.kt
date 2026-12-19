@@ -44,7 +44,33 @@ class GeminiClient(
         } else throw e
     }
 
+    /**
+     * Rate limits are per model, so on a 429 we park that model for the time the server asks
+     * and move to the next similar model. Only when all of them are parked do we give up and
+     * let the caller wait (with [ModelException.retryAfterMs]).
+     */
     private fun request(system: String, userParts: JSONArray, thinking: String?): String {
+        val models = (listOf(model) + FALLBACK_MODELS).distinct()
+        var lastError: ModelException? = null
+        for (m in models) {
+            val until = cooldownUntil[m] ?: 0L
+            if (System.currentTimeMillis() < until) continue
+            try {
+                return requestModel(m, system, userParts, thinking)
+            } catch (e: ModelException) {
+                if (e.rateLimited) {
+                    cooldownUntil[m] = System.currentTimeMillis() + (e.retryAfterMs ?: 20_000)
+                    lastError = e
+                    continue
+                }
+                throw e
+            }
+        }
+        val soonest = models.minOf { cooldownUntil[it] ?: 0L } - System.currentTimeMillis()
+        throw ModelException(lastError?.message ?: "All models are rate limited", retryable = true, retryAfterMs = soonest.coerceAtLeast(1000))
+    }
+
+    private fun requestModel(model: String, system: String, userParts: JSONArray, thinking: String?): String {
         val config = JSONObject()
             .put("responseMimeType", "application/json")
             .put("temperature", 0.2)
@@ -73,7 +99,8 @@ class GeminiClient(
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(300))
-                throw ModelException("Gemini HTTP $code: $msg", retryable = code == 429 || code >= 500)
+                if (code == 429) throw RateLimited("Gemini rate limit on $model", retryDelayMs(text))
+                throw ModelException("Gemini HTTP $code: $msg", retryable = code >= 500)
             }
             val candidate = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)
                 ?: throw ModelException("Gemini returned no answer: ${text.take(300)}")
@@ -93,7 +120,25 @@ class GeminiClient(
         }
     }
 
+    private class RateLimited(message: String, retryAfterMs: Long?) : ModelException(message, true, retryAfterMs)
+    private val ModelException.rateLimited get() = this is RateLimited
+
+    /** Reads google.rpc.RetryInfo ("18s") from an error body. */
+    private fun retryDelayMs(body: String): Long? = runCatching {
+        val details = JSONObject(body).getJSONObject("error").getJSONArray("details")
+        (0 until details.length()).firstNotNullOfOrNull { i ->
+            details.getJSONObject(i).optString("retryDelay").takeIf { it.endsWith("s") }
+                ?.dropLast(1)?.toDoubleOrNull()?.let { (it * 1000).toLong() }
+        }
+    }.getOrNull()
+
     companion object {
+        /** Model -> epoch ms until which it is rate limited. Shared by all clients in the process. */
+        private val cooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        /** Similar fast models with separate free-tier quotas, tried in order on a 429. */
+        private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview")
+
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
         /**
          * Google's alias for the newest Flash-Lite. Answers in ~1s; full Flash took 20-60s per step

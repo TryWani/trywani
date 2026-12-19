@@ -8,6 +8,8 @@ sealed interface Action {
     data class TapAt(val x: Int, val y: Int) : Action
     /** [index] null = type into whatever field has keyboard focus. */
     data class Type(val index: Int?, val text: String) : Action
+    /** Sets a slider to [value] (in the slider's own range). */
+    data class SetValue(val index: Int, val value: Float) : Action
     data class Scroll(val index: Int?, val forward: Boolean) : Action
     data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long = 300) : Action
     data class Global(val name: String) : Action
@@ -44,6 +46,12 @@ sealed interface Action {
                     // "type 3 hello" targets element 3; "type hello" types into the focused field.
                     val idx = first.toIntOrNull()
                     if (idx != null && after.isNotEmpty()) Type(idx, after) else Type(null, rest)
+                }
+                "set" -> {
+                    val parts = rest.split(Regex("\\s+"))
+                    val idx = parts.getOrNull(0)?.toIntOrNull() ?: throw IllegalArgumentException("set needs an element number")
+                    val v = parts.getOrNull(1)?.trimEnd('%')?.toFloatOrNull() ?: throw IllegalArgumentException("set needs a value")
+                    SetValue(idx, v)
                 }
                 "scroll" -> {
                     val words = rest.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }

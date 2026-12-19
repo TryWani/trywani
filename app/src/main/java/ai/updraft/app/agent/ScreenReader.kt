@@ -19,6 +19,8 @@ data class UiElement(
     val checked: Boolean,
     val focused: Boolean,
     val enabled: Boolean,
+    /** For sliders: "current (min-max)", e.g. "72 (0-100)". */
+    val value: String? = null,
     val packageName: String,
 ) {
     /** Identity used to check the target is still the same thing just before acting. */
@@ -30,6 +32,7 @@ data class UiElement(
         viewId?.substringAfter(":id/")?.let { append(" #").append(it) }
         append(" @").append(bounds.centerX()).append(',').append(bounds.centerY())
         val flags = buildList {
+            value?.let { add("value $it") }
             if (clickable) add("tap")
             if (editable) add("edit")
             if (scrollable) add("scroll")
@@ -50,10 +53,14 @@ class ScreenSnapshot(
     val elements: List<UiElement>,
     internal val nodes: List<AccessibilityNodeInfo>,
     val keyboardOpen: Boolean = false,
+    /** Human name of the foreground app, e.g. "Settings". */
+    val foregroundLabel: String? = null,
     val takenAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toPrompt(): String = buildString {
-        append("app: ").append(foregroundPackage ?: "unknown")
+        append("app: ")
+        if (foregroundLabel != null) append(foregroundLabel).append(" (").append(foregroundPackage).append(')')
+        else append(foregroundPackage ?: "unknown")
         if (keyboardOpen) append(" (keyboard open)")
         append('\n')
         elements.forEach { append(it.toLine()).append('\n') }
@@ -88,7 +95,15 @@ object ScreenReader {
             walk(root, elements, nodes)
             if (elements.size >= MAX_ELEMENTS) break
         }
-        return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen)
+        // Window list can lag during transitions; fall back to the active window.
+        if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { walk(it, elements, nodes) }
+        val label = foreground?.let { pkg ->
+            runCatching {
+                val pm = service.packageManager
+                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+            }.getOrNull()
+        }
+        return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen, foregroundLabel = label)
     }
 
     private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>) {
@@ -96,7 +111,7 @@ object ScreenReader {
         val bounds = Rect().also(node::getBoundsInScreen)
         if (bounds.width() > 0 && bounds.height() > 0) {
             val actionable = node.isClickable || node.isLongClickable || node.isEditable ||
-                node.isScrollable || node.isCheckable
+                node.isScrollable || node.isCheckable || node.rangeInfo != null
             val ownText = ownLabel(node)
             // Keep things you can act on, plus plain text that gives context.
             // Text inside a tappable parent is folded into that parent's label instead.
@@ -115,6 +130,7 @@ object ScreenReader {
                     checked = node.isChecked,
                     focused = node.isFocused,
                     enabled = node.isEnabled,
+                    value = node.rangeInfo?.let { r -> "${num(r.current)} (${num(r.min)}-${num(r.max)})" },
                     packageName = node.packageName?.toString().orEmpty(),
                 )
                 nodes += node
@@ -152,9 +168,12 @@ object ScreenReader {
         return false
     }
 
+    private fun num(f: Float): String = if (f == f.toLong().toFloat()) f.toLong().toString() else "%.1f".format(f)
+
     private fun role(node: AccessibilityNodeInfo): String {
         val cls = node.className?.toString()?.substringAfterLast('.') ?: "View"
         return when {
+            node.rangeInfo != null -> "Slider"
             node.isEditable -> "Input"
             node.isCheckable && cls.contains("Switch") -> "Switch"
             node.isCheckable -> "Checkbox"

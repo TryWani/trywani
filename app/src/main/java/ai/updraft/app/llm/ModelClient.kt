@@ -6,7 +6,12 @@ interface ModelClient {
     fun complete(system: String, user: String): String
 }
 
-class ModelException(message: String, val retryable: Boolean = false) : Exception(message)
+open class ModelException(
+    message: String,
+    val retryable: Boolean = false,
+    /** Server-suggested wait before retrying (e.g. rate limits). */
+    val retryAfterMs: Long? = null,
+) : Exception(message)
 
 /** Turns recorded speech (WAV) into text. Returns "" when nothing was said. */
 interface Transcriber {
