@@ -45,6 +45,17 @@ class SpeechToText(private val context: Context) {
     /** Bumped by [begin] and [cancel]; work queued for an older session is dropped. */
     private val session = AtomicInteger(0)
 
+    /**
+     * Voice activity from Moonshine's built-in Silero VAD, refreshed on every live pass: true once
+     * the current line is complete (the speaker paused) and no new line has started. The mic loop
+     * uses it to end a command sooner and to ignore steady background noise.
+     */
+    @Volatile var speechPaused = false
+        private set
+    /** Live passes since [begin], so callers know the VAD state is fresh. */
+    @Volatile var livePasses = 0
+        private set
+
     @Volatile var ready = false
         private set
     @Volatile var loadError: String? = null
@@ -100,6 +111,8 @@ class SpeechToText(private val context: Context) {
             lastPassMs = 0
             lastText = ""
             passes = 0
+            speechPaused = false
+            livePasses = 0
             onPartial = partial
         }
     }
@@ -122,9 +135,13 @@ class SpeechToText(private val context: Context) {
             if (behind > 0 || pendingSamples < due) return@execute
             pendingSamples = 0
             val t0 = SystemClock.elapsedRealtime()
-            val text = textOf(JNI.moonshineTranscribeStream(handle, stream, 0))
+            val transcript = JNI.moonshineTranscribeStream(handle, stream, 0)
+            val text = textOf(transcript)
             lastPassMs = SystemClock.elapsedRealtime() - t0
             passes++
+            val last = transcript?.lines?.lastOrNull()
+            speechPaused = last != null && last.isComplete
+            livePasses = passes
             if (text.isNotEmpty() && text != lastText) { lastText = text; onPartial(text) }
         }
     }
@@ -151,6 +168,24 @@ class SpeechToText(private val context: Context) {
     /** Blocking variant of [finish] for the mic thread: never waits forever on the model. */
     fun finishText(timeoutMs: Long = 3000): String =
         runCatching { finish().get(timeoutMs, TimeUnit.MILLISECONDS) }.getOrElse { Log.w(TAG, "moonshine final timed out"); "" }
+
+    /**
+     * Second-stage wake check: transcribes the ~1.5 s before the wake listener fired and looks for
+     * something that sounds like "Updraft". The first stage (a tiny grammar) is fast but also says
+     * "up draft" for random speech; this rejects that in ~50-150 ms, before we chime.
+     * Returns true when unsure (model not ready, timeout): a missed wake is worse than a rare false one.
+     */
+    fun verifyWake(pcm: ShortArray): Future<Boolean> {
+        val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
+        return worker.submit<Boolean> {
+            if (handle < 0) return@submit true
+            val t0 = SystemClock.elapsedRealtime()
+            val heard = transcribeNow(samples)
+            val ok = soundsLikeWake(heard)
+            Log.i(TAG, "wake check ${if (ok) "passed" else "REJECTED"} in ${SystemClock.elapsedRealtime() - t0}ms: \"$heard\"")
+            ok
+        }
+    }
 
     /** Drops the current utterance. */
     fun cancel() {
@@ -239,6 +274,25 @@ class SpeechToText(private val context: Context) {
 
         /** A lone leading fragment ("8.", "Aft,") before the real command: the tail end of "…draft". */
         private val STRAY_LEAD = Regex("""^\s*[\w']{1,8}[.,!?]\s+(?=\S+\s+\S)""")
+
+        /** Loose on purpose: accents vary, and the tiny model spells the name many ways. */
+        private val WAKE_SOUNDS = Regex(
+            """\b(up|ab|app|op|ap|uh|of|hub|but)\s*-?\s*[dt]?\s*r[aeiou]|dra|raft|graft|drift|updat|uplift|uptr|updr|upd""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Did a short clip sound like the wake word? Lenient on purpose: accents vary and the tiny
+         * model spells the name many ways ("Hey, uptra."). Empty = unsure, so yes.
+         */
+        fun soundsLikeWake(text: String): Boolean {
+            val t = text.trim()
+            if (t.isEmpty()) return true
+            if (WAKE_SOUNDS.containsMatchIn(t)) return true
+            // A few unclear words around a greeting ("Hey, after."): could be an accent; let it through.
+            val words = t.split(Regex("""\s+""")).count { it.any(Char::isLetter) }
+            return words <= 4 && Regex("""\b(hey|hi|hay|ok|okay)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t)
+        }
 
         /** The wake word is often still being said when the command starts recording. */
         fun withoutWakeWord(text: String): String = text.replace(WAKE_PREFIX, "").replace(STRAY_LEAD, "").trim()

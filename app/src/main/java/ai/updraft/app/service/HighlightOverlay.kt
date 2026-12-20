@@ -48,10 +48,24 @@ class HighlightOverlay(private val service: AccessibilityService) {
         view?.show(rect, label)
     }
 
+    /** A task started: the cursor comes on screen and stays (resting) until [end]. */
+    fun begin() { view?.begin() }
+
+    /** The task is over: the cursor leaves shortly after. */
+    fun end() { view?.end() }
+
+    /** For screenshots: the model shouldn't see our own pointer. */
+    fun setHidden(hidden: Boolean) { view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE }
+
     /**
      * Updraft's cursor: the logo as a pointer that glides to each target, then ripples orange
      * where it touches. One moving pointer is easier to follow than boxes flashing around.
      */
+    companion object {
+        /** Cursor travel time; the executor waits about this long before touching. */
+        const val GLIDE_MS = 180L
+    }
+
     private class TargetView(context: Context) : View(context) {
         private val density = resources.displayMetrics.density
         private val size = 34 * density
@@ -68,8 +82,8 @@ class HighlightOverlay(private val service: AccessibilityService) {
         private var label = ""
         private var rippleT = -1f
         private val move = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 140
-            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+            duration = GLIDE_MS
+            interpolator = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
         }
         private val tap = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 320
@@ -78,7 +92,33 @@ class HighlightOverlay(private val service: AccessibilityService) {
                 override fun onAnimationEnd(a: android.animation.Animator) { rippleT = -1f; invalidate() }
             })
         }
-        private val hide = Runnable { visible = false; invalidate() }
+        private val hide = Runnable { visible = false; session = false; invalidate() }
+        /** True while a task runs: no auto-hide, and a gentle idle float while it thinks. */
+        private var session = false
+        private var idlePhase = 0f
+        private val idle = object : Runnable {
+            override fun run() {
+                if (!session || !visible) return
+                if (!move.isRunning) { idlePhase += 0.05f; invalidate() }
+                postOnAnimation(this)
+            }
+        }
+
+        fun begin() {
+            removeCallbacks(hide)
+            session = true
+            if (!visible || x < 0) { x = width * 0.5f; y = height * 0.62f }
+            visible = true
+            removeCallbacks(idle)
+            postOnAnimation(idle)
+            invalidate()
+        }
+
+        fun end() {
+            session = false
+            removeCallbacks(hide)
+            postDelayed(hide, 900)
+        }
 
         fun show(rect: Rect, label: String) {
             // The overlay window starts at the screen origin, so screen coords map directly.
@@ -101,9 +141,9 @@ class HighlightOverlay(private val service: AccessibilityService) {
                 override fun onAnimationEnd(a: android.animation.Animator) { tap.start() }
             })
             move.start()
-            // The cursor stays while Updraft works; it fades away once things go quiet.
+            // During a task the cursor stays until the task ends; a lone action (adb) fades after 4 s.
             removeCallbacks(hide)
-            postDelayed(hide, 4000)
+            if (!session) postDelayed(hide, 4000)
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -114,7 +154,9 @@ class HighlightOverlay(private val service: AccessibilityService) {
                 canvas.drawCircle(x, y, (6 + 22 * rippleT) * density, ripple)
             }
             canvas.save()
-            canvas.translate(x, y)
+            // Resting while the model thinks: a slow float, so it reads as "alive", not stuck.
+            val bob = if (session && !move.isRunning && rippleT < 0f) kotlin.math.sin(idlePhase) * 3 * density else 0f
+            canvas.translate(x, y + bob)
             canvas.rotate(-28f)
             Brand.drawPointer(canvas, size)
             canvas.restore()

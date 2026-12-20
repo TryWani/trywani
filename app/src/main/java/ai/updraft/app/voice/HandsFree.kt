@@ -13,6 +13,7 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.Future
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.concurrent.thread
@@ -41,8 +42,11 @@ class HandsFree(
 
     interface Listener {
         fun onWake()
-        /** [text]: the on-device transcript (blank if nothing intelligible was said). */
-        fun onCommand(wav: ByteArray, text: String)
+        /**
+         * [text]: the on-device transcript (blank if nothing intelligible was said).
+         * [speechMs]: how much of the clip was actual speech, to judge the transcript.
+         */
+        fun onCommand(wav: ByteArray, text: String, speechMs: Int)
         /** Live words while the user is talking, for the on-screen transcript. */
         fun onPartial(text: String)
         /** Command mode ended without speech (timeout or cancel). */
@@ -110,12 +114,29 @@ class HandsFree(
         val model = Model(unpackModel().absolutePath)
         val wake = Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR)
         var lastWakeHeard = ""
+        // Live words so far: the end-of-speech check looks at how the sentence ends.
+        var partialText = ""
         // The command itself goes to Moonshine, streaming: live words while talking, final text
         // the moment the speaker stops.
         fun beginCommand() {
-            stt.setKeyterms(keyterms())
-            stt.begin { partial -> SpeechToText.withoutWakeWord(partial).takeIf { it.isNotEmpty() }?.let(listener::onPartial) }
+            partialText = ""
+            stt.setKeyterms(listOf("Updraft") + keyterms())
+            stt.begin { partial ->
+                val clean = SpeechToText.withoutWakeWord(partial)
+                partialText = clean
+                if (clean.isNotEmpty()) listener.onPartial(clean)
+            }
         }
+        // The last ~1.5 s of audio while waiting for the wake word: the second-stage check
+        // re-hears it before we commit.
+        val ring = ShortArray(RATE * PREROLL_MS / 1000)
+        var ringPos = 0
+        var ringFilled = false
+        fun recentAudio(): ShortArray =
+            if (!ringFilled) ring.copyOf(ringPos) else ShortArray(ring.size) { ring[(ringPos + it) % ring.size] }
+        // Wake fired, second stage still checking: we already record, but stay silent until it passes.
+        var wakeCheck: Future<Boolean>? = null
+        var wakeCheckMs = 0
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
@@ -134,16 +155,18 @@ class HandsFree(
         var loudFrames = 0
         var quietMs = 0
         var commandMs = 0
+        var vadQuietMs = 0
 
         try {
             while (running) {
                 pendingMode?.let { next ->
                     pendingMode = null
                     if (mode == Mode.COMMAND) stt.cancel()
+                    wakeCheck = null
                     mode = next
                     wake.reset()
                     if (next == Mode.COMMAND) beginCommand()
-                    command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0
+                    command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0
                     Log.i(TAG, "mode → $next")
                 }
                 var n = rec.read(frame, 0, FRAME)
@@ -160,20 +183,26 @@ class HandsFree(
                 when (mode) {
                     Mode.PAUSED -> Unit
                     Mode.WAKE -> {
+                        for (i in 0 until n) { ring[ringPos] = frame[i]; ringPos = (ringPos + 1) % ring.size; if (ringPos == 0) ringFilled = true }
                         val text = if (wake.acceptWaveForm(frame, n)) wake.result else wake.partialResult
                         val said = JSONObject(text).let { it.optString("text").ifEmpty { it.optString("partial") } }
                         if (said.isNotEmpty() && said != lastWakeHeard && said != "[unk]") {
                             lastWakeHeard = said
                             Log.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
                         }
-                        if (WAKE_WORDS.any { said.contains(it) }) {
-                            Log.i(TAG, "wake word: \"$said\"")
+                        if (isWakePhrase(said)) {
+                            Log.i(TAG, "wake word: \"$said\" (peak $peak, noise ${noise.toInt()})")
                             wake.reset()
+                            // Stage 2 re-hears the last 1.5 s with the bigger model. Meanwhile we
+                            // already record the command, so nothing said right after is lost.
+                            wakeCheck = if (stt.ready) stt.verifyWake(recentAudio()) else null
+                            wakeCheckMs = 0
+                            ringPos = 0; ringFilled = false
                             beginCommand()
                             mode = Mode.COMMAND
                             commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
-                            command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0
-                            listener.onWake()
+                            command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0
+                            if (wakeCheck == null) listener.onWake()
                         } else if (peak < noise * 2) {
                             noise = noise * 0.95f + peak * 0.05f
                         }
@@ -186,20 +215,52 @@ class HandsFree(
                         listener.onLevel((peak / 12000f).coerceIn(0f, 1f))
                         stt.feed(frame, n)
 
+                        wakeCheck?.let { check ->
+                            wakeCheckMs += FRAME_MS
+                            if (!check.isDone && wakeCheckMs < WAKE_CHECK_MAX_MS) return@let
+                            wakeCheck = null
+                            val passed = !check.isDone || runCatching { check.get() }.getOrDefault(true)
+                            if (passed) {
+                                listener.onWake()
+                            } else {
+                                // Not the wake word after all: back to waiting, without a sound.
+                                stt.cancel()
+                                mode = Mode.WAKE
+                                wake.reset()
+                                command.reset()
+                            }
+                        }
+                        if (mode != Mode.COMMAND || wakeCheck != null) continue
+
                         // The first moments are the tail of "…draft" (the wake word fires while it is
                         // still being said) and our own "ding": recorded, but not counted as the command.
                         val loud = commandMs > WAKE_TAIL_MS && peak >= maxOf(VoiceRecorder.SPEECH_LEVEL.toFloat(), noise * 3)
                         if (loud) { loudFrames++; quietMs = 0 } else quietMs += FRAME_MS
                         if (loudFrames >= 3) heardSpeech = true
 
-                        val finished = heardSpeech && quietMs >= END_OF_SPEECH_MS
+                        // End of speech: energy says "quiet", Silero VAD (inside Moonshine) says the
+                        // line is complete, and the words so far say whether the sentence is done.
+                        // "message Amit that" + pause waits longer than "open YouTube" + pause.
+                        val vadDone = stt.speechPaused && stt.livePasses > 0
+                        if (vadDone) vadQuietMs += FRAME_MS else vadQuietMs = 0
+                        val unfinished = endsUnfinished(partialText)
+                        val needQuiet = when {
+                            unfinished -> UNFINISHED_SPEECH_MS
+                            vadDone -> VAD_END_OF_SPEECH_MS
+                            else -> END_OF_SPEECH_MS
+                        }
+                        // Steady background noise (fan, TV) keeps the energy up forever; when the
+                        // VAD has heard no speech for a while, the command is over anyway.
+                        val finished = heardSpeech && (quietMs >= needQuiet || (!unfinished && vadQuietMs >= VAD_ONLY_END_MS))
                         val gaveUp = !heardSpeech && commandMs >= commandTimeoutMs
                         if (finished || commandMs >= MAX_COMMAND_MS) {
                             mode = Mode.PAUSED // the service decides what comes next
                             val text = SpeechToText.withoutWakeWord(stt.finishText())
-                            Log.i(TAG, "command audio ${commandMs}ms (${if (finished) "silence after speech" else "hit max length"}), noise ${noise.toInt()}, heard on-device: \"$text\"")
-                            debugDump?.invoke(VoiceRecorder.wav(command.toByteArray()))
-                            listener.onCommand(VoiceRecorder.wav(command.toByteArray()), text)
+                            val how = when { !finished -> "hit max length"; quietMs >= needQuiet -> "quiet ${quietMs}ms${if (unfinished) ", sentence unfinished" else if (vadDone) ", VAD done" else ""}"; else -> "VAD: no speech for ${vadQuietMs}ms" }
+                            Log.i(TAG, "command audio ${commandMs}ms ($how), speech ${loudFrames * FRAME_MS}ms, noise ${noise.toInt()}, heard on-device: \"$text\"")
+                            val wav = VoiceRecorder.wav(command.toByteArray())
+                            debugDump?.invoke(wav)
+                            listener.onCommand(wav, text, loudFrames * FRAME_MS)
                         } else if (gaveUp) {
                             Log.i(TAG, "command: gave up after ${commandMs}ms, no speech (loud frames $loudFrames, noise ${noise.toInt()}, last peak $peak)")
                             stt.cancel()
@@ -253,14 +314,43 @@ class HandsFree(
          * the user might still be mid-sentence. Short = snappy; too short cuts people off.
          */
         private const val END_OF_SPEECH_MS = 700
+        /** Silero VAD agrees the line is over: a shorter pause is enough. */
+        private const val VAD_END_OF_SPEECH_MS = 450
+        /** The sentence ends on "and", "to", "that"...: they are still thinking. */
+        private const val UNFINISHED_SPEECH_MS = 1_400
+        /** VAD heard no speech this long, whatever the energy says (background noise). */
+        private const val VAD_ONLY_END_MS = 1_200
         private const val FIRST_TURN_TIMEOUT_MS = 5_000
         private const val FOLLOW_UP_TIMEOUT_MS = 6_000
-        private const val MAX_COMMAND_MS = 15_000
+        /** Commands are short; anything longer is almost always background talk. */
+        private const val MAX_COMMAND_MS = 12_000
+        private const val PREROLL_MS = 1_600
+        /** Longest we wait for the second-stage wake check before trusting the first stage. */
+        private const val WAKE_CHECK_MAX_MS = 700
         private const val WAKE_TAIL_MS = 600
         private const val ASSET_DIR = "vosk-en"
         private const val MODEL_VERSION = "small-en-us-0.15"
-        private val WAKE_WORDS = listOf("updraft", "up draft")
-        /** A tiny grammar keeps false wakes down: anything else is "[unk]". */
-        private const val WAKE_GRAMMAR = """["hey updraft", "updraft", "hey up draft", "up draft", "[unk]"]"""
+        /**
+         * A tiny grammar keeps false wakes down: anything else is "[unk]". The decoys give
+         * near-miss speech ("update", "after", "draft") somewhere else to go than "up draft".
+         */
+        private const val WAKE_GRAMMAR = """["hey updraft", "updraft", "hey up draft", "up draft", "okay updraft",
+            "update", "upgrade", "uplift", "after", "draft", "drafted", "laughed", "aircraft", "hey", "okay", "up", "the", "a", "[unk]"]"""
+
+        private val WAKE = Regex("""(?:^|\s)(?:hey |okay )?up ?draft(?: \[unk\]){0,2}$""")
+
+        /**
+         * The wake phrase has to end what was heard (a command said straight after it shows up as
+         * one or two "[unk]"); "draft" alone or "up draft the" doesn't count.
+         */
+        fun isWakePhrase(said: String): Boolean = WAKE.containsMatchIn(said.trim())
+
+        private val UNFINISHED = Regex(
+            """\b(and|or|but|to|that|the|a|an|for|with|of|on|in|at|by|from|about|my|is|are|saying|say|tell|message|send|call|text|search|play|open|set|book|order|pay|like|if|so|then|also|please|um|uh|hmm)[\s,.…]*$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** The words so far end mid-sentence ("message Amit that"), so a pause isn't the end. */
+        fun endsUnfinished(text: String): Boolean = text.isNotBlank() && (UNFINISHED.containsMatchIn(text) || text.trimEnd().endsWith(","))
     }
 }

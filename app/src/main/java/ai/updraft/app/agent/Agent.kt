@@ -58,6 +58,10 @@ class Agent(
 
     private val spent = LinkedHashMap<String, Long>()
 
+    /** The goal as finally understood (for a spoken goal: what the model heard). */
+    var goal: String = ""
+        private set
+
     /** Every action that worked and visibly did something, in order: the shortcut to learn. */
     val recorded = ArrayList<Shortcuts.Step>()
 
@@ -67,7 +71,7 @@ class Agent(
     }
 
     private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
-        var goal = goalText
+        goal = goalText
         var audio = spoken
         val history = ArrayList<String>()
         var failuresInARow = 0
@@ -104,7 +108,13 @@ class Agent(
                 audio = null
                 val heard = json?.optString("heard").orEmpty().trim()
                 Log.i(TAG, "heard (in step 1): \"$heard\"")
-                if (heard.isEmpty()) return TaskResult(false, "I didn't catch that.", 0)
+                if (heard.isEmpty()) return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                // Said near the phone but not to it (a plan, a chat, the TV): do nothing. Acting on
+                // "we should send the draft to the team" once started composing an email.
+                if (json?.optBoolean("for_me", true) == false) {
+                    Log.i(TAG, "not a request to Updraft: \"$heard\"")
+                    return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                }
                 goal = heard
                 host.heard(heard)
             }
@@ -224,6 +234,7 @@ class Agent(
         val start = host.now()
         var prev = executor.run(Action.Read).message
         var reads = 1
+        var sameReads = 0
         var why = "timeout"
         // The screen went quiet and visibly changed: one read is enough (reads cost 0.2-1.5s).
         val first = executor.snapshot
@@ -239,9 +250,13 @@ class Agent(
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot
-            val blank = snap == null || snap.foregroundPackage == null || snap.elements.size < 2
+            // Unknown foreground (e.g. Updraft's own screen) is not "blank": a screen that reads the
+            // same three times running is settled, whatever it is. Treating it as blank used to
+            // burn the full 2 s timeout on every step.
+            val blank = snap == null || snap.elements.size < 2
+            if (cur == prev) sameReads++ else sameReads = 0
             // Near-identical counts as stable: carousels and timers tick forever on many screens.
-            val stable = !blank && (cur == prev || nearlySame(prev, cur))
+            val stable = (!blank && (cur == prev || nearlySame(prev, cur))) || sameReads >= 2
             val changedOrWaitedEnough = cur != before || host.now() - start > 900
             if (stable && changedOrWaitedEnough) { why = "stable"; prev = cur; break }
             if (!stable && reads == 6) Log.i(TAG, "settle: unstable diff ${firstDiff(prev, cur)}")
@@ -433,6 +448,11 @@ class Agent(
             If the GOAL comes as AUDIO, add "heard": "<exactly what was said, in the speaker's language>"
             to your JSON and act on it. "Hey Updraft" is just the wake word - leave it out of "heard".
             If there is no clear speech (or only the wake word), reply {"heard": "", "actions": ["fail"]}.
+            Also add "for_me": true only if it is a request or question addressed to you, the phone
+            assistant ("open…", "message…", "what's…", "can you…"). Statements, plans, chat with
+            someone else, TV or background talk ("we should send the report by Friday") are
+            "for_me": false - then reply {"heard": "...", "for_me": false, "actions": ["fail"]} and do nothing.
+            Write Hindi words in Roman letters.
             Never guess words that weren't said.
             Not every GOAL is a phone task: for greetings, chit-chat or questions you can answer
             yourself, reply ["done <your short answer>"] right away.

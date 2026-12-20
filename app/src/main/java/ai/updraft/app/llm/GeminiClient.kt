@@ -48,6 +48,25 @@ class GeminiClient(
             .getOrDefault("").trim()
     }
 
+    /**
+     * Second opinion on a voice command the on-device model got wrong (Hindi, accent, names).
+     * [guess]: the on-device transcript, as a hint. Returns what was said, and whether it was
+     * said *to the assistant* (not background talk). One short call, no thinking: ~1 s.
+     */
+    fun hear(wav: ByteArray, guess: String): Heard {
+        val parts = JSONArray()
+            .put(JSONObject().put("inlineData", JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", Base64.encodeToString(wav, Base64.NO_WRAP))))
+            .put(JSONObject().put("text", if (guess.isBlank()) "Transcribe this." else "Transcribe this. (A weak on-device recognizer guessed: \"$guess\" - often wrong.)"))
+        val reply = withThinkingFallback { request(HEAR_PROMPT, parts, it) }
+        val json = runCatching { JSONObject(reply.substring(reply.indexOf('{'), reply.lastIndexOf('}') + 1)) }.getOrNull()
+            ?: return Heard("", false)
+        return Heard(json.optString("text").trim(), json.optBoolean("for_assistant", true))
+    }
+
+    data class Heard(val text: String, val forAssistant: Boolean)
+
     private fun withThinkingFallback(call: (String?) -> String): String = try {
         call(if (thinkingUnsupported) null else thinkingLevel)
     } catch (e: ModelException) {
@@ -161,6 +180,16 @@ class GeminiClient(
          * on the free tier (Dec 2026), which is unusable for a live agent. Override in settings.
          */
         const val DEFAULT_MODEL = "gemini-flash-lite-latest"
+
+        private val HEAR_PROMPT = """
+            You hear a short voice command spoken to "Updraft", a phone assistant, in India.
+            Reply with JSON only: {"text": "<what was said>", "for_assistant": true|false}.
+            - Leave out the wake word "Hey Updraft".
+            - Hindi or Hinglish: write it in Roman letters as people type it ("YouTube kholo", "Amit ko message karo").
+            - Spell names of people, apps and places correctly ("Amit Rai", "WhatsApp", "Swiggy").
+            - for_assistant = false if it is background conversation, TV, music, or someone talking to another person.
+            - No clear speech: {"text": "", "for_assistant": false}. Never invent words.
+        """.trimIndent()
 
         private val TRANSCRIBE_PROMPT = """
             You transcribe short voice commands spoken to a phone assistant.
