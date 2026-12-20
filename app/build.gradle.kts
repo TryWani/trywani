@@ -30,4 +30,7 @@ dependencies {
     // Offline "Hey Updraft" wake word (Apache-2.0). JNA is its native bridge (Apache-2.0 option).
     implementation("com.alphacephei:vosk-android:0.3.47@aar")
     implementation("net.java.dev.jna:jna:5.13.0@aar")
+    // On-device speech-to-text: Moonshine Tiny Streaming, English (MIT). "@aar" = the core library
+    // only, without the appcompat / okhttp / WorkManager its download and UI helpers pull in.
+    implementation("ai.moonshine:moonshine-voice:0.1.6@aar")
 }

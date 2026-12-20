@@ -2,6 +2,14 @@
 
 No third-party source code is included yet.
 
+Libraries and models (binary, unmodified):
+- Moonshine Voice 0.1.6 (MIT) — on-device speech-to-text library, `ai.moonshine:moonshine-voice`.
+  https://github.com/moonshine-ai/moonshine
+- Moonshine Tiny Streaming English model, quantized_26_11_02 (MIT) — fetched by `scripts/fetch-moonshine.sh`.
+- ONNX Runtime (MIT) — bundled inside the Moonshine library.
+- Vosk Android 0.3.47 + small English model 0.15 (Apache-2.0) — offline wake word.
+- JNA 5.13.0 (Apache-2.0) — Vosk's native bridge.
+
 Design references (ideas, not code):
 - Opensky (MIT) — desktop-control safety rules: re-check target before input, no automatic retries.
 - Freefall (MIT) — decision model → planner → safety gate → executor pipeline.

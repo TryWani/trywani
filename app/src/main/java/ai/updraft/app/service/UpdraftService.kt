@@ -25,6 +25,7 @@ import ai.updraft.app.agent.Executor
 import ai.updraft.app.agent.TaskResult
 import ai.updraft.app.debug.DebugBridge
 import ai.updraft.app.voice.HandsFree
+import ai.updraft.app.voice.SpeechToText
 import ai.updraft.app.voice.Speaker
 import ai.updraft.app.voice.VoiceRecorder
 import android.app.Notification
@@ -65,6 +66,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     @Volatile private var ignoreOwnUiTouchesUntil = 0L
     private lateinit var speaker: Speaker
     private lateinit var handsFree: HandsFree
+    private lateinit var stt: SpeechToText
     private val chime by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
     private val listening: Boolean get() = ::handsFree.isInitialized && handsFree.mode == HandsFree.Mode.COMMAND
 
@@ -84,9 +86,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 }
             }
         }).also { it.attach() }
-        handsFree = HandsFree(this, voiceListener) {
-            executor.appNames().flatMap { app -> listOf("open $app", "launch $app", "start $app") }
-        }
+        // On-device speech-to-text: load + warm up now, so the first command is already fast.
+        stt = SpeechToText(this).also { it.load() }
+        handsFree = HandsFree(this, voiceListener, stt) { executor.appNames() }
         executor = Executor(this, overlay) { hidden -> setOwnUiHidden(hidden) }
         worker = Executors.newSingleThreadExecutor { r -> Thread(r, "updraft-actions") }
         debugBridge = DebugBridge.registerIfDebuggable(this)
@@ -268,7 +270,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private val voiceListener = object : HandsFree.Listener {
         override fun onWake() {
             // "Hey Updraft" mid-task means "stop, listen to me".
-            if (taskActive.get()) stop("wake word")
+            if (taskActive.get()) stop("wake word", keepListening = true)
             speaker.silence()
             chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
             main.post {
@@ -281,7 +283,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             main.post { panel.show("“$text”") }
         }
 
-        override fun onCommand(wav: ByteArray, quickText: String) {
+        override fun onCommand(wav: ByteArray, text: String) {
             main.post { bubble.setState(MicBubble.State.WORKING); panel.show("Got it…") }
             // A new command replaces whatever is still running.
             if (taskActive.get()) {
@@ -289,7 +291,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 val until = SystemClock.uptimeMillis() + 4000
                 while (taskActive.get() && SystemClock.uptimeMillis() < until) Thread.sleep(50)
             }
-            handleVoice(wav, quickText)
+            handleVoice(wav, text)
         }
 
         override fun onNoCommand() {
@@ -307,19 +309,16 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
     }
 
-    /** Speech → text → task. Also used by the debug bridge with a WAV file. */
-    fun handleVoice(wav: ByteArray, quickText: String = "", onDone: (TaskResult) -> Unit = {}) {
-        val model = Prefs(this).modelClient()
-        if (model == null && FastPath.plan(quickText) == null) {
-            main.post { panel.show("Add a Gemini API key in the Updraft app first."); bubble.setState(MicBubble.State.IDLE) }
-            handsFree.waitForWakeWord()
-            onDone(TaskResult(false, "no key", 0))
-            return
-        }
+    /**
+     * Speech → text → task. [text] is the on-device (Moonshine) transcript from the mic loop;
+     * null means "transcribe [wav] here" (debug bridge). Text runs like a typed command, so
+     * instant commands and learned shortcuts skip the model entirely.
+     */
+    fun handleVoice(wav: ByteArray, text: String? = null, onDone: (TaskResult) -> Unit = {}) {
         val voiced = VoiceRecorder.speechFrames(wav)
         Log.i(TAG, "voice clip: ${(wav.size - 44) / 32}ms, $voiced loud frames")
         if (voiced < VoiceRecorder.MIN_SPEECH_FRAMES) {
-            // Never send silence to the transcriber: it makes up commands.
+            // Never transcribe silence: speech models make up commands out of it.
             main.post {
                 bubble.setState(MicBubble.State.IDLE)
                 panel.show("I didn't hear anything — is the mic on?")
@@ -329,23 +328,42 @@ class UpdraftService : AccessibilityService(), AgentHost {
             onDone(TaskResult(false, "I didn't hear anything.", 0))
             return
         }
+        // Moonshine still loading (first second after start) or failed: Gemini hears the audio instead.
+        val onDevice = stt.ready
+        val heard = when {
+            !onDevice -> ""
+            text != null -> text
+            else -> SpeechToText.withoutWakeWord(stt.transcribeWav(wav))
+        }
+        if (onDevice && heard.isBlank()) {
+            main.post {
+                bubble.setState(MicBubble.State.IDLE)
+                panel.show("I didn't catch that")
+                main.postDelayed({ if (!taskActive.get()) panel.hide() }, 3000)
+            }
+            handsFree.waitForWakeWord()
+            onDone(TaskResult(false, "I didn't catch that.", 0))
+            return
+        }
+        if (Prefs(this).modelClient() == null && FastPath.plan(heard) == null && shortcuts.match(heard) == null) {
+            main.post { panel.show("Add a Gemini API key in the Updraft app first."); bubble.setState(MicBubble.State.IDLE) }
+            handsFree.waitForWakeWord()
+            onDone(TaskResult(false, "no key", 0))
+            return
+        }
         if (!taskActive.compareAndSet(false, true)) { handsFree.waitForWakeWord(); onDone(TaskResult(false, "Already working on something.", 0)); return }
         executor.stopped.set(false)
         // While working, only the wake word is live: "Hey Updraft" interrupts with a new command.
         handsFree.waitForWakeWord()
-        main.post { bubble.setState(MicBubble.State.WORKING); panel.show("Got it…") }
+        main.post { bubble.setState(MicBubble.State.WORKING); panel.show(if (heard.isNotBlank()) "“${heard.take(60)}”" else "Got it…") }
         worker.submit { guarded {
-            val started = SystemClock.elapsedRealtime()
-            // Simple commands the on-device recognizer already got right skip the cloud round trip.
-            if (quickText.isNotBlank() && (FastPath.plan(quickText) != null || shortcuts.match(quickText) != null)) {
-                Log.i(TAG, "heard on-device: \"$quickText\"")
-                main.post { panel.show("“${quickText.take(60)}”") }
-                onDone(executeTask(quickText, speak = true))
-                return@guarded
+            if (onDevice) {
+                Log.i(TAG, "heard on-device: \"$heard\"")
+                onDone(executeTask(heard, speak = true))
+            } else {
+                Log.i(TAG, "on-device speech-to-text not ready (${stt.loadError ?: "loading"}), sending audio to the model")
+                onDone(executeTask("", speak = true, spoken = wav))
             }
-            // Everything else: the agent's first model call hears the audio and plans in one go.
-            main.post { panel.show(if (quickText.isNotBlank()) "“${quickText.take(60)}”" else "Got it…") }
-            onDone(executeTask(quickText, speak = true, spoken = wav))
         } }
     }
 
@@ -474,8 +492,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
     // ---- stop / kill switch -------------------------------------------------
 
     /** Stops whatever is running and blocks further input until [resume]. */
-    fun stop(source: String = "user") {
-        if (listening) handsFree.waitForWakeWord()
+    /** [keepListening]: the stop came from "Hey Updraft" itself, so the new command is being recorded. */
+    fun stop(source: String = "user", keepListening: Boolean = false) {
+        if (listening && !keepListening) handsFree.waitForWakeWord()
         speaker.silence()
         executor.stopped.set(true)
         main.post { panel.reply(false); panel.show("Stopped") }
@@ -514,6 +533,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         if (::bubble.isInitialized) bubble.detach()
         if (::speaker.isInitialized) speaker.shutdown()
         if (::handsFree.isInitialized) handsFree.shutdown()
+        if (::stt.isInitialized) stt.close()
         chime?.release()
         if (::worker.isInitialized) worker.shutdownNow()
         super.onDestroy()
