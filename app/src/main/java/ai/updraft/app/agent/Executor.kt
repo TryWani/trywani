@@ -28,6 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class Executor(
     private val service: AccessibilityService,
     private val overlay: HighlightOverlay,
+    /** Hides our own floating UI (true) / brings it back (false) around raw gestures. */
+    private val ownUiHidden: (Boolean) -> Unit = {},
 ) {
     val stopped = AtomicBoolean(false)
 
@@ -44,6 +46,8 @@ class Executor(
                 is Action.Tap -> tap(action.index, long = false)
                 is Action.LongPress -> tap(action.index, long = true)
                 is Action.TapAt -> tapAt(action.x, action.y)
+                is Action.Point -> screenPoint(action).let { (x, y) -> tapAt(x, y) }
+                Action.Look -> ActionResult.ok("screenshot next turn")
                 is Action.Type -> type(action.index, action.text)
                 is Action.Scroll -> scroll(action.index, action.forward)
                 is Action.SetValue -> setValue(action.index, action.value)
@@ -117,6 +121,9 @@ class Executor(
     private fun tap(index: Int, long: Boolean): ActionResult {
         val t = resolve(index)
         if (!t.element.enabled) return ActionResult.fail("[$index] is disabled")
+        if (!long && Shortcuts.isVoiceButton(t.element.label, t.element.viewId)) {
+            return ActionResult.fail("[$index] is voice search; not needed - type instead, results show as you type")
+        }
         highlight(t.element.bounds, if (long) "hold" else "tap")
         checkNotStopped()
         // Prefer the semantic action on the node or its nearest clickable parent; it works even
@@ -136,6 +143,19 @@ class Executor(
         else ActionResult.fail("tap on [$index] was not delivered")
     }
 
+    /** Full display size in pixels (the screenshot covers exactly this). */
+    fun displaySize(): Pair<Int, Int> {
+        val wm = service.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val b = wm.maximumWindowMetrics.bounds
+        return b.width() to b.height()
+    }
+
+    /** 0-1000 screenshot coordinates → screen pixels. */
+    fun screenPoint(p: Action.Point): Pair<Int, Int> {
+        val (w, h) = displaySize()
+        return (p.x * w / 1000) to (p.y * h / 1000)
+    }
+
     private fun tapAt(x: Int, y: Int): ActionResult {
         highlight(Rect(x - 40, y - 40, x + 40, y + 40), "tap")
         checkNotStopped()
@@ -144,9 +164,37 @@ class Executor(
     }
 
     private fun type(index: Int?, text: String): ActionResult {
-        if (index == null) return typeFocused(text)
+        if (index == null) {
+            // Often follows a tap that opens a search screen: give the field a moment to appear.
+            val deadline = System.currentTimeMillis() + 1500
+            while (System.currentTimeMillis() < deadline) {
+                val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (f != null && f.isEditable) break
+                checkNotStopped()
+                Thread.sleep(80)
+            }
+            return typeFocused(text)
+        }
         val t = resolve(index)
-        if (!t.node.isEditable) return ActionResult.fail("[$index] is not a text field")
+        if (!t.node.isEditable) {
+            // Many apps (Swiggy, Zomato, Amazon, YouTube) show a search "bar" that is really a
+            // button opening a search screen. Tap it, wait for the real field, then type there.
+            val tapped = tap(index, long = false)
+            if (!tapped.ok) return ActionResult.fail("[$index] is not a text field")
+            val deadline = System.currentTimeMillis() + 2500
+            while (System.currentTimeMillis() < deadline) {
+                checkNotStopped()
+                Thread.sleep(80)
+                val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                if (f != null && f.isEditable) {
+                    val r = typeFocused(text)
+                    return if (r.ok) ActionResult.ok("opened the search field and typed \"$text\"") else r
+                }
+            }
+            val r = typeFocused(text)
+            return if (r.ok) ActionResult.ok("opened the field and typed \"$text\"")
+            else ActionResult.fail("tapped [$index] but no text field appeared")
+        }
         highlight(t.element.bounds, "type")
         checkNotStopped()
         if (!t.node.isFocused) t.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
@@ -186,7 +234,7 @@ class Executor(
                 return ActionResult.ok("typed via keyboard connection")
             }
         }
-        return ActionResult.fail("no text box has focus (keyboard is closed); tap the text box first - use tapxy if it isn't listed")
+        return ActionResult.fail("no text box has focus (keyboard is closed); tap the text box first (use look + point if it isn't listed)")
     }
 
     private fun setValue(index: Int, value: Float): ActionResult {
@@ -234,7 +282,9 @@ class Executor(
 
     private fun swipe(a: Action.Swipe): ActionResult {
         checkNotStopped()
-        return if (swipeGesture(a.x1, a.y1, a.x2, a.y2, a.ms)) ActionResult.ok("swiped")
+        val (w, h) = displaySize()
+        val ok = swipeGesture(a.x1 * w / 1000, a.y1 * h / 1000, a.x2 * w / 1000, a.y2 * h / 1000, a.ms)
+        return if (ok) ActionResult.ok("swiped")
         else ActionResult.fail("swipe was not delivered")
     }
 
@@ -251,30 +301,50 @@ class Executor(
         return if (service.performGlobalAction(id)) ActionResult.ok(name) else ActionResult.fail("$name failed")
     }
 
-    private fun open(query: String): ActionResult {
+    /**
+     * Opens an app by (spoken) name. With [waitUntilShown] false it returns as soon as the launch
+     * is sent - right for a plain "open YouTube", where nothing else needs the screen.
+     */
+    fun openApp(query: String, waitUntilShown: Boolean): ActionResult = try {
+        open(query, waitUntilShown)
+    } catch (e: Exception) {
+        ActionResult.fail("${e.javaClass.simpleName}: ${e.message}")
+    }
+
+    private fun open(query: String, waitUntilShown: Boolean = true): ActionResult {
         checkNotStopped()
         val apps = launchableApps()
         val q = query.trim().lowercase()
+        // Spoken names come with odd spacing ("you tube"), so compare letters and digits only.
+        val n = FastPath.normalize(query)
+        if (n.isEmpty()) return ActionResult.fail("no app name given")
         val match = apps.firstOrNull { it.second.lowercase() == q }
-            ?: apps.firstOrNull { it.first.lowercase() == q }
-            ?: apps.firstOrNull { it.first.lowercase().startsWith(q) }
-            ?: apps.firstOrNull { it.first.lowercase().contains(q) }
+            ?: apps.firstOrNull { FastPath.normalize(it.first) == n }
+            ?: apps.filter { FastPath.normalize(it.first).startsWith(n) }.minByOrNull { it.first.length }
+            ?: apps.filter { FastPath.normalize(it.first).contains(n) }.minByOrNull { it.first.length }
             ?: return ActionResult.fail("no app called '$query'")
         val intent = service.packageManager.getLaunchIntentForPackage(match.second)
             ?: return ActionResult.fail("${match.first} can't be opened")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
         service.startActivity(intent)
+        if (!waitUntilShown) return ActionResult.ok("opened ${match.first}")
         // Wait (up to 5s) until the app is actually in front, so the next screen read shows it.
         val deadline = System.currentTimeMillis() + 5000
         while (System.currentTimeMillis() < deadline) {
             if (stopped.get()) return ActionResult.fail("stopped by user")
-            if (service.rootInActiveWindow?.packageName?.toString() == match.second) {
-                return ActionResult.ok("opened ${match.first}")
+            // The active window can be a system strip (e.g. the mic dot), so look at app windows.
+            val shown = service.windows.any { w ->
+                w.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION &&
+                    w.root?.packageName?.toString() == match.second
             }
-            Thread.sleep(100)
+            if (shown) return ActionResult.ok("opened ${match.first}")
+            Thread.sleep(50)
         }
         return ActionResult.ok("asked ${match.first} to open (still loading)")
     }
+
+    /** Launcher labels of installed apps ("YouTube", "Chrome"...). */
+    fun appNames(): List<String> = launchableApps().map { it.first }
 
     /** (label, package) of every app with a launcher icon. */
     private fun launchableApps(): List<Pair<String, String>> {
@@ -308,9 +378,15 @@ class Executor(
             override fun onCancelled(g: GestureDescription) { done.countDown() }
         }
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        if (!service.dispatchGesture(gesture, callback, main)) return false
-        done.await(stroke.duration + 2000, TimeUnit.MILLISECONDS)
-        return completed
+        // A raw tap goes to whatever window is on top - including our own bubble and panel.
+        ownUiHidden(true)
+        try {
+            if (!service.dispatchGesture(gesture, callback, main)) return false
+            done.await(stroke.duration + 2000, TimeUnit.MILLISECONDS)
+            return completed
+        } finally {
+            ownUiHidden(false)
+        }
     }
 
     private fun highlight(rect: Rect, label: String) {
@@ -324,7 +400,7 @@ class Executor(
     }
 
     private companion object {
-        /** How long the user sees the target before we act. Tuned for speed later. */
-        const val HIGHLIGHT_LEAD_MS = 120L
+        /** Head start for the cursor before we act; the glide itself finishes in parallel. */
+        const val HIGHLIGHT_LEAD_MS = 50L
     }
 }

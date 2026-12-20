@@ -8,3 +8,6 @@ captures/
 .externalNativeBuild/
 .cxx/
 graphify-out/
+
+# Speech model is downloaded by scripts/fetch-models.sh (68 MB, kept out of git)
+app/src/main/assets/vosk-en/

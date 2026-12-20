@@ -1,5 +1,6 @@
 package ai.updraft.app.service
 
+import ai.updraft.app.ui.Brand
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Color
@@ -33,27 +34,27 @@ class ControlPanel(
 
     fun attach() {
         if (root != null) return
-        status = TextView(service).apply { setTextColor(Color.WHITE); textSize = 14f }
-        stop = pill("Stop", Color.rgb(239, 68, 68)) { onStop() }
+        status = TextView(service).apply { setTextColor(Brand.CLOUD); textSize = 14f }
+        stop = pill("Stop", Brand.GHOST) { onStop() }
         val statusRow = row().apply {
             addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(stop)
         }
-        question = TextView(service).apply { setTextColor(Color.WHITE); textSize = 16f; setPadding(0, px(8), 0, px(8)) }
+        question = TextView(service).apply { setTextColor(Brand.CLOUD); textSize = 16f; setPadding(0, px(8), 0, px(8)) }
         confirmRow = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             addView(question)
             addView(row().apply {
-                addView(pill("Deny", Color.rgb(71, 85, 105)) { reply(false) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(pill("Not now", Brand.GHOST) { reply(false) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 addView(View(service), LinearLayout.LayoutParams(px(10), 1))
-                addView(pill("Allow", Color.rgb(34, 197, 94)) { reply(true) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(pill("Allow", Brand.THERMAL) { reply(true) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             })
         }
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(px(16), px(10), px(10), px(10))
-            background = GradientDrawable().apply { cornerRadius = px(20).toFloat(); setColor(Color.argb(235, 15, 23, 42)) }
+            background = GradientDrawable().apply { cornerRadius = px(20).toFloat(); setColor(Brand.INK_GLASS) }
             addView(statusRow)
             addView(confirmRow)
             visibility = View.GONE
@@ -87,6 +88,21 @@ class ControlPanel(
         // Stop only makes sense while something is running.
         stop.visibility = if (isActive()) View.VISIBLE else View.GONE
         card.visibility = View.VISIBLE
+    }
+
+    /** Temporarily hide everything (e.g. for a screenshot) without losing state. */
+    fun setHidden(hidden: Boolean) {
+        val v = root?.parent as? View ?: return
+        v.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        passTouches(v, hidden)
+    }
+
+    /** Hidden overlays must also let touches through, or our own taps land on them. */
+    private fun passTouches(v: View, through: Boolean) {
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        lp.flags = if (through) lp.flags or flag else lp.flags and flag.inv()
+        runCatching { wm.updateViewLayout(v, lp) }
     }
 
     fun hide() {

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ink">#0C0D10</color>
+    <color name="cloud">#F6F5F1</color>
+    <color name="thermal">#FF6A3D</color>
+    <color name="mist">#9A9AA3</color>
+</resources>

@@ -20,8 +20,21 @@ class GeminiClient(
 
     override val name: String get() = "gemini/$model"
 
-    override fun complete(system: String, user: String): String =
-        withThinkingFallback { request(system, JSONArray().put(JSONObject().put("text", user)), it) }
+    override fun complete(system: String, user: String, imageJpeg: ByteArray?, audioWav: ByteArray?): String {
+        val parts = JSONArray()
+        if (audioWav != null) {
+            parts.put(JSONObject().put("inlineData", JSONObject()
+                .put("mimeType", "audio/wav")
+                .put("data", Base64.encodeToString(audioWav, Base64.NO_WRAP))))
+        }
+        if (imageJpeg != null) {
+            parts.put(JSONObject().put("inlineData", JSONObject()
+                .put("mimeType", "image/jpeg")
+                .put("data", Base64.encodeToString(imageJpeg, Base64.NO_WRAP))))
+        }
+        parts.put(JSONObject().put("text", user))
+        return withThinkingFallback { request(system, parts, it) }
+    }
 
     /** Speech → text. Gemini hears the audio directly, so Hindi, Hinglish and mixed speech all work. */
     override fun transcribe(wav: ByteArray): String {
@@ -115,6 +128,9 @@ class GeminiClient(
             return out
         } catch (e: SocketTimeoutException) {
             throw ModelException("Gemini timed out", retryable = true)
+        } catch (e: java.io.IOException) {
+            // DNS hiccups, dropped connections, Wi-Fi switching: worth another try.
+            throw ModelException("Can't reach Gemini (${e.javaClass.simpleName}). Check the internet connection.", retryable = true)
         } finally {
             conn.disconnect()
         }

@@ -25,3 +25,9 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // Offline "Hey Updraft" wake word (Apache-2.0). JNA is its native bridge (Apache-2.0 option).
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
+}

@@ -22,6 +22,9 @@ data class UiElement(
     /** For sliders: "current (min-max)", e.g. "72 (0-100)". */
     val value: String? = null,
     val packageName: String,
+    /** Display size, to express positions in 0-1000 coordinates. */
+    val screenW: Int = 1,
+    val screenH: Int = 1,
 ) {
     /** Identity used to check the target is still the same thing just before acting. */
     val fingerprint: String get() = "$role|$viewId|$label|${bounds.flattenToString()}"
@@ -30,7 +33,8 @@ data class UiElement(
         append('[').append(index).append("] ").append(role)
         if (label.isNotEmpty()) append(" \"").append(label).append('"')
         viewId?.substringAfter(":id/")?.let { append(" #").append(it) }
-        append(" @").append(bounds.centerX()).append(',').append(bounds.centerY())
+        // 0-1000 across / down, the same scale the model uses on screenshots.
+        append(" @").append(bounds.centerX() * 1000 / screenW).append(',').append(bounds.centerY() * 1000 / screenH)
         val flags = buildList {
             value?.let { add("value $it") }
             if (clickable) add("tap")
@@ -70,8 +74,14 @@ class ScreenSnapshot(
 object ScreenReader {
     private const val MAX_LABEL = 80
     private const val MAX_ELEMENTS = 300
+    private var screenW = 1
+    private var screenH = 1
 
     fun capture(service: AccessibilityService): ScreenSnapshot {
+        val wm = service.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
+        val display = wm.maximumWindowMetrics.bounds
+        screenW = display.width().coerceAtLeast(1)
+        screenH = display.height().coerceAtLeast(1)
         val elements = ArrayList<UiElement>()
         val nodes = ArrayList<AccessibilityNodeInfo>()
         val ownPackage = service.packageName
@@ -83,8 +93,20 @@ object ScreenReader {
         // The keyboard is skipped: we type with ACTION_SET_TEXT, and its ~40 keys would drown
         // the real content. We only note that it is open.
         val keyboardOpen = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        val contentWindows = windows.filter { it.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        val roots = contentWindows.mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }
+        // Small system strips (status bar, the green "microphone in use" dot that is always on
+        // while "Hey Updraft" listens) are noise; big system windows (notification shade) stay.
+        val minSystemHeight = screenH * 0.15
+        val contentWindows = windows.filter { w ->
+            w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&
+                !(w.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
+                    Rect().also(w::getBoundsInScreen).height() < minSystemHeight)
+        }
+        val roots = contentWindows.mapNotNull { it.root }.toMutableList()
+        // While an app restarts (e.g. after a theme change) its window can be missing from the
+        // list for a moment; the active window is the best stand-in.
+        if (roots.none { it.packageName != null && it.packageName.toString() != ownPackage && it.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION }) {
+            service.rootInActiveWindow?.let { active -> if (roots.none { it == active }) roots.add(active) }
+        }
 
         val foreground = contentWindows
             .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName != ownPackage }
@@ -97,6 +119,12 @@ object ScreenReader {
         }
         // Window list can lag during transitions; fall back to the active window.
         if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { walk(it, elements, nodes) }
+        if (elements.size < 2) {
+            android.util.Log.w("Updraft", "read: ${elements.size} elements; windows=" + windows.joinToString { w ->
+                val r = w.root
+                "${w.type}/${w.layer}/${r?.packageName}/vis=${r?.isVisibleToUser}/kids=${r?.childCount}"
+            })
+        }
         val label = foreground?.let { pkg ->
             runCatching {
                 val pm = service.packageManager
@@ -107,9 +135,11 @@ object ScreenReader {
     }
 
     private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>) {
-        if (out.size >= MAX_ELEMENTS || !node.isVisibleToUser) return
+        if (out.size >= MAX_ELEMENTS) return
         val bounds = Rect().also(node::getBoundsInScreen)
-        if (bounds.width() > 0 && bounds.height() > 0) {
+        // Some apps (React Native, e.g. Swiggy) mark container nodes "not visible" while their
+        // children are on screen, so only skip the node itself, never its whole subtree.
+        if (node.isVisibleToUser && bounds.width() > 0 && bounds.height() > 0) {
             val actionable = node.isClickable || node.isLongClickable || node.isEditable ||
                 node.isScrollable || node.isCheckable || node.rangeInfo != null
             val ownText = ownLabel(node)
@@ -132,6 +162,8 @@ object ScreenReader {
                     enabled = node.isEnabled,
                     value = node.rangeInfo?.let { r -> "${num(r.current)} (${num(r.min)}-${num(r.max)})" },
                     packageName = node.packageName?.toString().orEmpty(),
+                    screenW = screenW,
+                    screenH = screenH,
                 )
                 nodes += node
             }

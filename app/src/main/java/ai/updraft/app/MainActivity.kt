@@ -1,5 +1,6 @@
 package ai.updraft.app
 
+import ai.updraft.app.ui.Brand
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -80,10 +81,27 @@ class MainActivity : Activity() {
         ask.setOnClickListener { go() }
         goal.setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_GO).also { if (it) go() } }
 
+        // Brand: ink surface, cloud text, thermal only on the main action.
+        status.setTextColor(Brand.MIST)
+        output.setTextColor(Brand.CLOUD)
+        for (f in listOf(key, model, goal)) { f.setTextColor(Brand.CLOUD); f.setHintTextColor(Brand.MIST) }
+        for (b in listOf(enable, save)) styleButton(b, Brand.GHOST)
+        styleButton(ask, Brand.THERMAL)
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(LogoView(context), LinearLayout.LayoutParams(pad * 3, pad * 3))
+            addView(TextView(context).apply {
+                text = "updraft"; textSize = 30f; letterSpacing = -0.02f
+                setTextColor(Brand.CLOUD); setTypeface(typeface, Typeface.BOLD)
+                setPadding(pad / 2, 0, 0, 0)
+            })
+            setPadding(0, 0, 0, pad)
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad * 2, pad, pad)
-            addView(TextView(context).apply { text = "Updraft"; textSize = 28f; setTypeface(typeface, Typeface.BOLD) })
+            addView(header)
             addView(status)
             addView(enable)
             addView(key)
@@ -93,14 +111,39 @@ class MainActivity : Activity() {
             addView(ask)
             addView(output)
         }
-        setContentView(ScrollView(this).apply { addView(column) })
+        setContentView(ScrollView(this).apply { setBackgroundColor(Brand.INK); addView(column) })
+        window.statusBarColor = Brand.INK
+        window.navigationBarColor = Brand.INK
+    }
+
+    private fun styleButton(b: Button, color: Int) {
+        val r = 14 * resources.displayMetrics.density
+        b.background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = r; setColor(color) }
+        b.setTextColor(if (color == Brand.THERMAL) android.graphics.Color.WHITE else Brand.CLOUD)
+        b.isAllCaps = false
+        b.stateListAnimator = null
+        b.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = (8 * resources.displayMetrics.density).toInt() }
+    }
+
+    private class LogoView(context: android.content.Context) : android.view.View(context) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            Brand.drawLogo(canvas, width / 2f, height / 2f, minOf(width, height).toFloat())
+        }
     }
 
     override fun onResume() {
         super.onResume()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
-        }
+        val missing = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
+            .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 1)
+        else UpdraftService.instance?.startHandsFree(listenNow = false)
         status.text = if (UpdraftService.instance != null) "● Service is on" else "○ Service is off — turn on Updraft in accessibility settings"
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // Mic just allowed: turn on "Hey Updraft" right away.
+        UpdraftService.instance?.startHandsFree(listenNow = false)
     }
 }

@@ -75,6 +75,31 @@ class VoiceRecorder(private val onLevel: (Float) -> Unit = {}) {
         private const val MAX_BYTES = RATE * 2 * 30 // 30 seconds
         private const val MIN_SECONDS = 0.3
 
+        /**
+         * How much of a WAV clip is actual voice: the number of 50 ms frames loud enough to be
+         * speech. Below a few frames there is nothing to transcribe - and transcription models
+         * happily invent a plausible command ("call mom") out of silence, so we must not ask.
+         */
+        fun speechFrames(wav: ByteArray, threshold: Int = SPEECH_LEVEL): Int {
+            val samples = ByteBuffer.wrap(wav, 44, wav.size - 44).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val frame = RATE / 20
+            var loud = 0
+            var i = 0
+            while (i < samples.limit()) {
+                var max = 0
+                val end = minOf(i + frame, samples.limit())
+                for (j in i until end) max = maxOf(max, abs(samples.get(j).toInt()))
+                if (max >= threshold) loud++
+                i = end
+            }
+            return loud
+        }
+
+        /** Peak amplitude (of 32767) that counts as someone talking near the phone. */
+        const val SPEECH_LEVEL = 1800
+        /** At least this many loud 50 ms frames (~0.25 s of voice) before we transcribe. */
+        const val MIN_SPEECH_FRAMES = 5
+
         fun wav(pcm: ByteArray, rate: Int = RATE): ByteArray {
             val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
                 put("RIFF".toByteArray()); putInt(36 + pcm.size); put("WAVE".toByteArray())

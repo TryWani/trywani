@@ -1,5 +1,6 @@
 package ai.updraft.app.service
 
+import ai.updraft.app.ui.Brand
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Canvas
@@ -12,7 +13,7 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * A click-through layer drawn above every app that shows what Updraft is about to touch.
+ * A click-through layer drawn above every app with Updraft's cursor, showing what it touches.
  * Must be used from the main thread.
  */
 class HighlightOverlay(private val service: AccessibilityService) {
@@ -47,45 +48,83 @@ class HighlightOverlay(private val service: AccessibilityService) {
         view?.show(rect, label)
     }
 
+    /**
+     * Updraft's cursor: the logo as a pointer that glides to each target, then ripples orange
+     * where it touches. One moving pointer is easier to follow than boxes flashing around.
+     */
     private class TargetView(context: Context) : View(context) {
         private val density = resources.displayMetrics.density
-        private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 3 * density
-            color = Color.rgb(56, 189, 248)
-        }
-        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(48, 56, 189, 248) }
-        private val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(56, 189, 248) }
+        private val size = 34 * density
+        private val ripple = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Brand.THERMAL }
+        private val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Brand.INK }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(8, 47, 73)
+            color = Brand.CLOUD
             textSize = 12 * density
             isFakeBoldText = true
         }
-        private var target: RectF? = null
+        private var x = -1f
+        private var y = -1f
+        private var visible = false
         private var label = ""
-        private val clear = Runnable { target = null; invalidate() }
+        private var rippleT = -1f
+        private val move = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 140
+            interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+        }
+        private val tap = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 320
+            addUpdateListener { rippleT = it.animatedValue as Float; invalidate() }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { rippleT = -1f; invalidate() }
+            })
+        }
+        private val hide = Runnable { visible = false; invalidate() }
 
         fun show(rect: Rect, label: String) {
             // The overlay window starts at the screen origin, so screen coords map directly.
             val loc = IntArray(2).also(::getLocationOnScreen)
-            target = RectF(rect).apply { offset(-loc[0].toFloat(), -loc[1].toFloat()) }
-            this.label = label
-            removeCallbacks(clear)
-            postDelayed(clear, 700)
-            invalidate()
+            val tx = rect.exactCenterX() - loc[0]
+            val ty = rect.exactCenterY() - loc[1]
+            this.label = if (label == "tap" || label == "hold") "" else label
+            if (!visible || x < 0) { x = width * 0.5f; y = height * 0.6f }
+            visible = true
+            val fx = x; val fy = y
+            move.removeAllUpdateListeners()
+            move.removeAllListeners()
+            move.addUpdateListener {
+                val t = it.animatedValue as Float
+                x = fx + (tx - fx) * t
+                y = fy + (ty - fy) * t
+                invalidate()
+            }
+            move.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) { tap.start() }
+            })
+            move.start()
+            // The cursor stays while Updraft works; it fades away once things go quiet.
+            removeCallbacks(hide)
+            postDelayed(hide, 4000)
         }
 
         override fun onDraw(canvas: Canvas) {
-            val r = target ?: return
-            val radius = 10 * density
-            canvas.drawRoundRect(r, radius, radius, fill)
-            canvas.drawRoundRect(r, radius, radius, stroke)
+            if (!visible) return
+            if (rippleT >= 0f) {
+                ripple.alpha = (255 * (1f - rippleT)).toInt()
+                ripple.strokeWidth = 3 * density
+                canvas.drawCircle(x, y, (6 + 22 * rippleT) * density, ripple)
+            }
+            canvas.save()
+            canvas.translate(x, y)
+            canvas.rotate(-28f)
+            Brand.drawPointer(canvas, size)
+            canvas.restore()
             if (label.isNotEmpty()) {
                 val pad = 6 * density
                 val w = text.measureText(label) + pad * 2
                 val h = text.textSize + pad * 1.5f
-                val top = if (r.top - h - 4 * density > 0) r.top - h - 4 * density else r.bottom + 4 * density
-                val chipRect = RectF(r.left, top, r.left + w, top + h)
+                val left = (x + 14 * density).coerceAtMost(width - w - 4 * density)
+                val top = y + 22 * density
+                val chipRect = RectF(left, top, left + w, top + h)
                 canvas.drawRoundRect(chipRect, h / 2, h / 2, chip)
                 canvas.drawText(label, chipRect.left + pad, chipRect.bottom - pad, text)
             }

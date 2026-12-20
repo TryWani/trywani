@@ -1,5 +1,6 @@
 package ai.updraft.app.service
 
+import ai.updraft.app.ui.Brand
 import android.accessibilityservice.AccessibilityService
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -16,8 +17,8 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * Always-on floating mic on the right edge. Hold to talk, release to send.
- * While a task runs it turns into a stop button. Drag vertically to move it.
+ * Always-on floating bubble on the right edge. Say "Hey Updraft" or tap it to talk; while a
+ * task runs, tapping it stops the task. Drag vertically to move it.
  * All methods must be called on the main thread.
  */
 class MicBubble(
@@ -25,10 +26,8 @@ class MicBubble(
     private val listener: Listener,
 ) {
     interface Listener {
-        fun onHoldStart()
-        fun onHoldEnd()
-        fun onStopTapped()
-        fun isBusy(): Boolean
+        /** Idle: start listening. Listening: cancel. Working: stop. */
+        fun onTap()
     }
 
     enum class State { IDLE, LISTENING, WORKING }
@@ -56,38 +55,23 @@ class MicBubble(
         var downY = 0f
         var startY = 0
         var dragging = false
-        var holding = false
         v.setOnTouchListener { _, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downY = e.rawY; startY = params.y; dragging = false; holding = false
-                    if (!listener.isBusy()) {
-                        holding = true
-                        listener.onHoldStart()
-                    }
-                    true
-                }
+                MotionEvent.ACTION_DOWN -> { downY = e.rawY; startY = params.y; dragging = false; true }
                 MotionEvent.ACTION_MOVE -> {
-                    // Only an idle bubble (not recording) can be dragged.
-                    if (!holding && kotlin.math.abs(e.rawY - downY) > 12 * dp) dragging = true
+                    if (kotlin.math.abs(e.rawY - downY) > 12 * dp) dragging = true
                     if (dragging) {
                         params.y = (startY + (e.rawY - downY)).toInt()
                         wm.updateViewLayout(v, params)
                     }
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    when {
-                        holding -> listener.onHoldEnd()
-                        !dragging && listener.isBusy() -> listener.onStopTapped()
-                    }
-                    holding = false
-                    true
-                }
+                MotionEvent.ACTION_UP -> { if (!dragging) listener.onTap(); true }
+                MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
-        v.contentDescription = "Updraft: hold to talk"
+        v.contentDescription = "Updraft: tap to talk"
         wm.addView(v, params)
         view = v
     }
@@ -97,11 +81,25 @@ class MicBubble(
         view = null
     }
 
+    fun setHidden(hidden: Boolean) {
+        val v = view ?: return
+        v.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+        passTouches(v, hidden)
+    }
+
+    /** Hidden overlays must also let touches through, or our own taps land on them. */
+    private fun passTouches(v: View, through: Boolean) {
+        val lp = v.layoutParams as? WindowManager.LayoutParams ?: return
+        val flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        lp.flags = if (through) lp.flags or flag else lp.flags and flag.inv()
+        runCatching { wm.updateViewLayout(v, lp) }
+    }
+
     fun setState(state: State) {
         view?.let {
             it.state = state
             it.contentDescription = when (state) {
-                State.IDLE -> "Updraft: hold to talk"
+                State.IDLE -> "Updraft: tap to talk"
                 State.LISTENING -> "Updraft is listening"
                 State.WORKING -> "Stop Updraft"
             }
@@ -137,29 +135,45 @@ class MicBubble(
             val r = width / 2f - 6 * dp
             when (state) {
                 State.IDLE -> {
-                    fill.color = Color.argb(230, 15, 23, 42)
+                    fill.color = Brand.INK_GLASS
                     canvas.drawCircle(cx, cy, r, fill)
-                    drawMic(canvas, cx, cy)
+                    Brand.drawLogo(canvas, cx, cy, r * 1.15f)
                 }
                 State.LISTENING -> {
-                    fill.color = Color.argb(90, 56, 189, 248)
+                    // Thermal = "I'm listening"; the halo and bars follow your voice.
+                    fill.color = Color.argb(70, 0xFF, 0x6A, 0x3D)
                     canvas.drawCircle(cx, cy, r * (0.82f + 0.18f * level), fill)
-                    fill.color = Color.rgb(14, 165, 233)
+                    fill.color = Brand.THERMAL
                     canvas.drawCircle(cx, cy, r * 0.8f, fill)
-                    drawMic(canvas, cx, cy)
+                    drawWave(canvas, cx, cy)
                 }
                 State.WORKING -> {
-                    fill.color = Color.argb(235, 15, 23, 42)
+                    fill.color = Brand.INK_GLASS
                     canvas.drawCircle(cx, cy, r, fill)
-                    ring.color = Color.rgb(56, 189, 248)
+                    ring.color = Brand.THERMAL
                     canvas.drawArc(RectF(cx - r + 3 * dp, cy - r + 3 * dp, cx + r - 3 * dp, cy + r - 3 * dp), spin, 100f, false, ring)
-                    fill.color = Color.rgb(239, 68, 68) // stop square
+                    fill.color = Brand.CLOUD // stop square
                     val s = 8 * dp
                     canvas.drawRoundRect(RectF(cx - s, cy - s, cx + s, cy + s), 3 * dp, 3 * dp, fill)
                 }
             }
         }
 
+        private val bars = floatArrayOf(0.35f, 0.7f, 1f, 0.6f, 0.3f)
+
+        private fun drawWave(canvas: Canvas, cx: Float, cy: Float) {
+            icon.style = Paint.Style.STROKE
+            icon.strokeWidth = 3 * dp
+            val gap = 5 * dp
+            val amp = 0.35f + 0.65f * level.coerceIn(0f, 1f)
+            for ((i, b) in bars.withIndex()) {
+                val x = cx + (i - 2) * gap
+                val h = (3 * dp + 9 * dp * b * amp)
+                canvas.drawLine(x, cy - h, x, cy + h, icon)
+            }
+        }
+
+        @Suppress("unused")
         private fun drawMic(canvas: Canvas, cx: Float, cy: Float) {
             icon.style = Paint.Style.FILL
             val w = 6 * dp

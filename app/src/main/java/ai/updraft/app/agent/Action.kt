@@ -6,6 +6,10 @@ sealed interface Action {
     data class Tap(val index: Int) : Action
     data class LongPress(val index: Int) : Action
     data class TapAt(val x: Int, val y: Int) : Action
+    /** Tap at a point on the screenshot, in 0-1000 coordinates (x across, y down). */
+    data class Point(val x: Int, val y: Int) : Action
+    /** Ask for a screenshot on the next turn. */
+    data object Look : Action
     /** [index] null = type into whatever field has keyboard focus. */
     data class Type(val index: Int?, val text: String) : Action
     /** Sets a slider to [value] (in the slider's own range). */
@@ -39,7 +43,11 @@ sealed interface Action {
                 "read", "dump" -> Read
                 "tap", "click" -> Tap(ints(1)[0])
                 "longpress", "hold" -> LongPress(ints(1)[0])
-                "tapxy", "tapat" -> ints(2).let { TapAt(it[0], it[1]) }
+                "point", "tapxy", "tapat" -> ints(2).let {
+                    require(it[0] in 0..1000 && it[1] in 0..1000) { "point uses 0-1000 coordinates" }
+                    Point(it[0], it[1])
+                }
+                "look", "screenshot" -> Look
                 "type" -> {
                     require(rest.isNotEmpty()) { "type needs text" }
                     val (first, after) = rest.split(Regex("\\s+"), limit = 2).let { it[0] to it.getOrElse(1) { "" } }
@@ -60,7 +68,10 @@ sealed interface Action {
                     require(dir in setOf("down", "up", "forward", "back", "backward")) { "scroll direction must be up or down" }
                     Scroll(index, forward = dir == "down" || dir == "forward")
                 }
-                "swipe" -> ints(4).let { Swipe(it[0], it[1], it[2], it[3], it.getOrNull(4)?.toLong() ?: 300) }
+                "swipe" -> ints(4).let {
+                    require(it.take(4).all { v -> v in 0..1000 }) { "swipe uses 0-1000 coordinates" }
+                    Swipe(it[0], it[1], it[2], it[3], it.getOrNull(4)?.toLong() ?: 300)
+                }
                 in GLOBALS -> Global(verb)
                 "open", "launch" -> {
                     require(rest.isNotEmpty()) { "open needs an app name" }
