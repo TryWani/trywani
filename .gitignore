@@ -11,3 +11,5 @@ graphify-out/
 
 # Speech model is downloaded by scripts/fetch-models.sh (68 MB, kept out of git)
 app/src/main/assets/vosk-en/
+# Moonshine speech-to-text model: scripts/fetch-moonshine.sh (~45 MB)
+app/src/main/assets/moonshine-en/

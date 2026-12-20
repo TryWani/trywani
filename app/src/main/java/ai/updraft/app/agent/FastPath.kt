@@ -48,7 +48,7 @@ object FastPath {
     private val TORCH = Regex("""^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:flash\s*light|torch)$|^(?:the\s+)?(?:flash\s*light|torch)\s+(on|off|jalao|band karo|bujhao)$""")
     private val VOLUME = Regex("""^(?:turn\s+(?:the\s+)?volume\s+(up|down)|volume\s+(up|down|max|full)|(mute)(?:\s+the\s+(?:phone|volume|sound))?|(?:make it\s+)?(louder|quieter|softer)|max(?:imum)?\s+volume)$""")
     private val TIMER = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?)$|^(?:set\s+(?:a\s+)?)?(\d+)\s*(sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?)\s+timer$""")
-    private val ALARM = Regex("""^(?:set\s+(?:an\s+)?)?alarm\s+(?:for\s+|at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?$""")
+    private val ALARM = Regex("""^(?:set\s+(?:an?\s+|in\s+|and\s+)?)?alarm\s+(?:for\s+|at\s+)?(\d{1,2})(?:[:\s](\d{2}))?(?:\s*o'?\s?clock)?\s*(am|pm|a\.?m\.?|p\.?m\.?)?$""")
 
     private val GLOBALS = mapOf(
         "go home" to "home", "home" to "home", "home screen" to "home", "go to home screen" to "home", "go to the home screen" to "home",
@@ -97,14 +97,16 @@ object FastPath {
             }
             return Plan.Volume(change, rest)
         }
-        TIMER.matchEntire(head)?.let { m ->
+        // Speech-to-text writes numbers as words ("five minutes", "seven thirty").
+        val numeric = numbersAsDigits(head)
+        TIMER.matchEntire(numeric)?.let { m ->
             val g = m.groupValues
             val n = (g[1].ifEmpty { g[3] }).toInt()
             val unit = g[2].ifEmpty { g[4] }
             val secs = when { unit.startsWith("s") -> n; unit.startsWith("m") -> n * 60; else -> n * 3600 }
             return Plan.Timer(secs, rest)
         }
-        ALARM.matchEntire(head)?.let { m ->
+        ALARM.matchEntire(numeric)?.let { m ->
             var h = m.groupValues[1].toInt()
             val min = m.groupValues[2].ifEmpty { "0" }.toInt()
             val ampm = m.groupValues[3]
@@ -137,6 +139,18 @@ object FastPath {
     private fun asUrl(s: String): String {
         val t = s.trim().replace(" dot ", ".").replace(" ", "")
         return if (t.startsWith("http")) t else "https://$t"
+    }
+
+    private val UNITS = listOf("zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+        "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen")
+        .withIndex().associate { (i, w) -> w to i }
+    private val TENS = mapOf("twenty" to 20, "thirty" to 30, "forty" to 40, "fifty" to 50, "sixty" to 60, "seventy" to 70, "eighty" to 80, "ninety" to 90)
+    private val NUMBER_WORDS = Regex("""\b(?:(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(one|two|three|four|five|six|seven|eight|nine))?|(zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen))\b""")
+
+    /** "set a timer for twenty five minutes" → "set a timer for 25 minutes". */
+    fun numbersAsDigits(text: String): String = text.replace(NUMBER_WORDS) { m ->
+        val g = m.groupValues
+        if (g[1].isNotEmpty()) (TENS.getValue(g[1]) + (UNITS[g[2]] ?: 0)).toString() else UNITS.getValue(g[3]).toString()
     }
 
     /** Letters and digits only, so "You Tube", "youtube" and "YouTube!" all match. */

@@ -14,6 +14,8 @@ Voice + screen agent for Android: say what you want, Updraft reads the screen an
 
 ```bash
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
+scripts/fetch-models.sh      # offline wake-word model (Vosk, 68 MB)
+scripts/fetch-moonshine.sh   # on-device speech-to-text model (Moonshine Tiny Streaming, 45 MB)
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # enable the service (emulator / dev only; on a phone use Settings > Accessibility > Updraft)
@@ -45,7 +47,9 @@ full Flash took 20–60s/step on the free tier.
 1. ✅ Eyes + hands (accessibility service, overlay, debug bridge)
 2. ✅ Agent loop: screen → Gemini → action → verify, Allow/Deny gate, floating Stop
    - "turn on dark mode": 4 steps, 6.5s · "text 5551234 saying hi": 9 steps, asks before Send
-3. ✅ Voice: floating mic bubble (hold to talk), Gemini speech-to-text (~1.5–2s), spoken replies
+3. ✅ Voice: floating mic bubble (hold to talk), spoken replies
+   - Speech-to-text runs on the phone (Moonshine Tiny Streaming, English): audio is transcribed
+     while you talk, so the text is ready a few ms after you stop. No audio leaves the phone.
    - "open settings and tell me how much storage is used" → spoken answer in ~5s total
    - Next: always-listening / realtime (Gemini Live), Hindi + Hinglish testing
 4. Safety gate: confirm before send / pay / delete; floating stop button

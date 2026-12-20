@@ -24,7 +24,8 @@ import kotlin.math.abs
  *  - [Mode.WAKE]: an offline recognizer (Vosk) only listens for "Hey Updraft". Nothing leaves
  *    the phone in this mode.
  *  - [Mode.COMMAND]: after the wake word (or a bubble tap, or a follow-up turn) we record until
- *    the speaker stops talking, then hand the clip to [Listener.onCommand].
+ *    the speaker stops talking. The audio streams into on-device Moonshine as it arrives, so the
+ *    text is ready the moment they stop; then [Listener.onCommand] gets clip + text.
  *  - [Mode.PAUSED]: audio is read and thrown away (while we speak, so we don't hear ourselves).
  *
  * Callbacks run on the mic thread; keep them short.
@@ -32,14 +33,16 @@ import kotlin.math.abs
 class HandsFree(
     private val context: Context,
     private val listener: Listener,
-    /** Exact phrases worth recognizing offline, e.g. "open youtube" for every installed app. */
-    private val quickPhrases: () -> List<String> = { emptyList() },
+    /** On-device speech-to-text for the command (Moonshine). */
+    private val stt: SpeechToText,
+    /** Words to bias recognition towards, e.g. installed app names. */
+    private val keyterms: () -> List<String> = { emptyList() },
 ) {
 
     interface Listener {
         fun onWake()
-        /** [quickText] is the offline recognizer's guess (English only, may be rough). */
-        fun onCommand(wav: ByteArray, quickText: String)
+        /** [text]: the on-device transcript (blank if nothing intelligible was said). */
+        fun onCommand(wav: ByteArray, text: String)
         /** Live words while the user is talking, for the on-screen transcript. */
         fun onPartial(text: String)
         /** Command mode ended without speech (timeout or cancel). */
@@ -106,20 +109,12 @@ class HandsFree(
         LibVosk.setLogLevel(LogLevel.WARNINGS)
         val model = Model(unpackModel().absolutePath)
         val wake = Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR)
-        // Full-vocabulary recognizer for the command itself: gives a live transcript and lets
-        // simple commands ("open YouTube") run without waiting for the cloud.
-        val dictation = Recognizer(model, RATE.toFloat())
-        var lastPartial = ""
         var lastWakeHeard = ""
-        // Same audio against a closed list of phrases ("open chrome"): far more accurate for
-        // those, and anything else comes out as [unk] so we know to ask the cloud instead.
-        var phrases: Recognizer? = null
-        fun freshPhrases() {
-            phrases?.close()
-            val list = quickPhrases().map { it.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex(" +"), " ").trim() }
-                .filter { it.isNotEmpty() }.distinct()
-            phrases = if (list.isEmpty()) null
-                else Recognizer(model, RATE.toFloat(), org.json.JSONArray(list + "[unk]").toString())
+        // The command itself goes to Moonshine, streaming: live words while talking, final text
+        // the moment the speaker stops.
+        fun beginCommand() {
+            stt.setKeyterms(keyterms())
+            stt.begin { partial -> SpeechToText.withoutWakeWord(partial).takeIf { it.isNotEmpty() }?.let(listener::onPartial) }
         }
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(
@@ -144,9 +139,10 @@ class HandsFree(
             while (running) {
                 pendingMode?.let { next ->
                     pendingMode = null
+                    if (mode == Mode.COMMAND) stt.cancel()
                     mode = next
-                    wake.reset(); dictation.reset(); lastPartial = ""
-                    if (next == Mode.COMMAND) freshPhrases()
+                    wake.reset()
+                    if (next == Mode.COMMAND) beginCommand()
                     command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0
                     Log.i(TAG, "mode → $next")
                 }
@@ -172,8 +168,8 @@ class HandsFree(
                         }
                         if (WAKE_WORDS.any { said.contains(it) }) {
                             Log.i(TAG, "wake word: \"$said\"")
-                            wake.reset(); dictation.reset(); lastPartial = ""
-                            freshPhrases()
+                            wake.reset()
+                            beginCommand()
                             mode = Mode.COMMAND
                             commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
                             command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0
@@ -188,11 +184,7 @@ class HandsFree(
                         command.write(bytes.array(), 0, n * 2)
                         commandMs += FRAME_MS
                         listener.onLevel((peak / 12000f).coerceIn(0f, 1f))
-                        phrases?.acceptWaveForm(frame, n)
-                        if (!dictation.acceptWaveForm(frame, n)) {
-                            val partial = JSONObject(dictation.partialResult).optString("partial")
-                            if (partial.isNotEmpty() && partial != lastPartial) { lastPartial = partial; listener.onPartial(partial) }
-                        }
+                        stt.feed(frame, n)
 
                         // The first moments are the tail of "…draft" (the wake word fires while it is
                         // still being said) and our own "ding": recorded, but not counted as the command.
@@ -204,18 +196,13 @@ class HandsFree(
                         val gaveUp = !heardSpeech && commandMs >= commandTimeoutMs
                         if (finished || commandMs >= MAX_COMMAND_MS) {
                             mode = Mode.PAUSED // the service decides what comes next
-                            val rough = JSONObject(dictation.finalResult).optString("text")
-                            val exact = phrases?.let { JSONObject(it.finalResult).optString("text") }.orEmpty()
-                            // Trust the phrase list only if the whole utterance was one known phrase.
-                            // A leading [unk] is usually the tail of "Hey Updraft"; anything after the
-                            // phrase means there's more to the command, so that goes to the cloud.
-                            val core = exact.split(' ').dropWhile { it == "[unk]" }.joinToString(" ")
-                            val quick = if (core.isNotEmpty() && "[unk]" !in core) core else ""
-                            Log.i(TAG, "command audio ${commandMs}ms (${if (finished) "silence after speech" else "hit max length"}), noise ${noise.toInt()}, dictation: \"$rough\", phrase: \"$exact\"")
+                            val text = SpeechToText.withoutWakeWord(stt.finishText())
+                            Log.i(TAG, "command audio ${commandMs}ms (${if (finished) "silence after speech" else "hit max length"}), noise ${noise.toInt()}, heard on-device: \"$text\"")
                             debugDump?.invoke(VoiceRecorder.wav(command.toByteArray()))
-                            listener.onCommand(VoiceRecorder.wav(command.toByteArray()), quick)
+                            listener.onCommand(VoiceRecorder.wav(command.toByteArray()), text)
                         } else if (gaveUp) {
-                            Log.i(TAG, "command: gave up after ${commandMs}ms, no speech (loud frames $loudFrames, noise ${noise.toInt()}, last peak $peak, partial \"$lastPartial\")")
+                            Log.i(TAG, "command: gave up after ${commandMs}ms, no speech (loud frames $loudFrames, noise ${noise.toInt()}, last peak $peak)")
+                            stt.cancel()
                             mode = Mode.WAKE
                             wake.reset()
                             listener.onNoCommand()
@@ -226,9 +213,8 @@ class HandsFree(
         } finally {
             runCatching { rec.stop() }
             rec.release()
+            if (mode == Mode.COMMAND) stt.cancel()
             wake.close()
-            dictation.close()
-            phrases?.close()
             model.close()
             mode = Mode.PAUSED
             Log.i(TAG, "hands-free off")
@@ -262,8 +248,11 @@ class HandsFree(
         const val RATE = 16_000
         private const val FRAME_MS = 50
         private const val FRAME = RATE * FRAME_MS / 1000
-        /** Silence after speech that ends a command. Short = snappy; too short cuts people off. */
-        private const val END_OF_SPEECH_MS = 1200
+        /**
+         * Silence after speech that ends a command: the one delay we can't transcribe away, since
+         * the user might still be mid-sentence. Short = snappy; too short cuts people off.
+         */
+        private const val END_OF_SPEECH_MS = 700
         private const val FIRST_TURN_TIMEOUT_MS = 5_000
         private const val FOLLOW_UP_TIMEOUT_MS = 6_000
         private const val MAX_COMMAND_MS = 15_000
