@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.util.Log
+import ai.updraft.app.ActivityLog
 import ai.updraft.app.Prefs
 import ai.updraft.app.service.UpdraftService
 import java.io.File
@@ -16,6 +17,7 @@ import java.io.File
  *   adb shell am broadcast -a ai.updraft.CMD -p ai.updraft.app --es cmd "read"
  *   adb shell am broadcast -a ai.updraft.ASK -p ai.updraft.app --es goal "turn on dark mode"
  *   adb shell am broadcast -a ai.updraft.ALLOW -p ai.updraft.app      (or DENY)
+ *   adb shell am broadcast -a ai.updraft.LOG -p ai.updraft.app        (last 20 tasks, newest first)
  *   adb shell run-as ai.updraft.app cat files/last_result.txt
  *
  * Release builds never register this receiver.
@@ -33,6 +35,7 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             ACTION_TALK -> { service.talkNow(); write("talk"); return }
             ACTION_LIVE -> { Prefs(service).liveVoice = intent.getBooleanExtra("on", true); write("live ${Prefs(service).liveVoice}"); return }
             ACTION_DENY -> { service.debugAnswer(false); return }
+            ACTION_LOG -> { write(ActivityLog(service).recent(20).joinToString("\n") { it.toJson() }.ifEmpty { "(no activity yet)" }); return }
             ACTION_SETKEY -> {
                 // Never log the key.
                 Prefs(service).geminiKey = intent.getStringExtra("key").orEmpty()
@@ -105,6 +108,7 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
         const val ACTION_UNMUTE = "ai.updraft.UNMUTE"
         const val ACTION_TALK = "ai.updraft.TALK"
         const val ACTION_LIVE = "ai.updraft.LIVE"
+        const val ACTION_LOG = "ai.updraft.LOG"
 
         fun registerIfDebuggable(service: UpdraftService): DebugBridge? {
             val debuggable = service.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -112,7 +116,7 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             ai.updraft.app.llm.GeminiLive.DEBUG = true // message types only, never content
             val bridge = DebugBridge(service)
             val filter = IntentFilter().apply {
-                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK, ACTION_LIVE).forEach(::addAction)
+                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK, ACTION_LIVE, ACTION_LOG).forEach(::addAction)
             }
             service.registerReceiver(bridge, filter, Context.RECEIVER_EXPORTED)
             return bridge

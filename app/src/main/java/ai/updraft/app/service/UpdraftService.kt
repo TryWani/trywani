@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import ai.updraft.app.ActivityLog
 import ai.updraft.app.Prefs
 import ai.updraft.app.agent.Action
 import ai.updraft.app.agent.ActionResult
@@ -22,6 +23,7 @@ import ai.updraft.app.agent.Instant
 import ai.updraft.app.agent.Shortcuts
 import ai.updraft.app.agent.AgentHost
 import ai.updraft.app.agent.Executor
+import ai.updraft.app.agent.ScreenReader
 import ai.updraft.app.agent.TaskResult
 import ai.updraft.app.debug.DebugBridge
 import ai.updraft.app.voice.HandsFree
@@ -204,6 +206,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         busy.set(true)
         val started = SystemClock.elapsedRealtime()
         fun secs() = (SystemClock.elapsedRealtime() - started) / 1000.0
+        // For the activity log: how the task came in (instant/shortcut are decided below).
+        val asked = if (speak || spoken != null || live != null) "voice" else "typed"
         // Fast path: "open YouTube", "new tab", "torch on" need no model at all.
         var fast = if (spoken == null) FastPath.plan(goal) else null
         // Learned shortcut: done this kind of task before? Replay it with no model calls.
@@ -217,9 +221,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
             if (r.done) {
                 shortcuts.used(known)
                 busy.set(false)
-                return finishTask(TaskResult(true, known.message, r.steps.size), speak, secs())
+                return finishTask(TaskResult(true, known.message, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps))
             }
-            r.cancelled?.let { busy.set(false); return finishTask(TaskResult(false, it, r.steps.size), speak, secs()) }
+            r.cancelled?.let { busy.set(false); return finishTask(TaskResult(false, it, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps)) }
             // The screen looked different this time: the agent finishes from here and re-teaches it.
             replayed += r.steps
             startApp = known.shortcut.startApp
@@ -234,14 +238,14 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 val msg = done.message.removePrefix("opened ").let { m ->
                     if (fast is FastPath.Plan.OpenApp) "Opened ${m.removePrefix("asked ").substringBefore(" to open")}." else "$m."
                 }
-                return finishTask(TaskResult(true, msg, 1), speak, (SystemClock.elapsedRealtime() - started) / 1000.0)
+                return finishTask(TaskResult(true, msg, 1), speak, (SystemClock.elapsedRealtime() - started) / 1000.0, goal, "instant", listOf(done.message))
             }
             // Didn't work, or there's more to do: the agent takes it from here.
         }
         val model = Prefs(this).modelClient()
         if (model == null) {
             busy.set(false)
-            return finishTask(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0), speak, 0.0)
+            return finishTask(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0), speak, 0.0, goal, asked)
         }
         main.post { island.working("Thinking…"); overlay.begin() }
         val agent = Agent(model, executor, this, trace = traceWriter(goal))
@@ -256,12 +260,21 @@ class UpdraftService : AccessibilityService(), AgentHost {
         } finally {
             busy.set(false)
         }
-        return finishTask(result, speak, (SystemClock.elapsedRealtime() - started) / 1000.0)
+        return finishTask(result, speak, (SystemClock.elapsedRealtime() - started) / 1000.0, goal, asked, ActivityLog.describe(replayed + agent.recorded))
     }
 
-    private fun finishTask(result: TaskResult, speak: Boolean, secs: Double): TaskResult {
+    private fun finishTask(
+        result: TaskResult, speak: Boolean, secs: Double,
+        goal: String, source: String, actions: List<String> = emptyList(),
+    ): TaskResult {
         // Never pass model text through format(): a "%" in the answer would crash it.
         Log.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, ${"%.1f".format(secs)}s: ${result.message}")
+        // A full disk must never break a task.
+        runCatching {
+            ActivityLog(this).append(ActivityLog.Entry(
+                System.currentTimeMillis(), goal, source, result.ok, result.message, (secs * 1000).toLong(), result.steps, actions,
+            ))
+        }.onFailure { Log.w(TAG, "activity log: ${it.message}") }
         taskActive.set(false)
         main.post {
             bubble.setState(MicBubble.State.IDLE)
@@ -641,6 +654,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
      * display, scales it to 540px wide and returns JPEG bytes. Runs on the worker thread.
      */
     override fun screenshot(): ByteArray? {
+        // Banking, passwords, authenticators...: the model never sees their pixels.
+        if (ScreenReader.sensitiveOnScreen(this)) { Log.i(TAG, "screenshot refused: sensitive app on screen"); return null }
         setOwnUiHidden(true, screenshot = true)
         try {
             repeat(3) { attempt ->

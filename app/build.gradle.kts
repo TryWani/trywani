@@ -1,6 +1,15 @@
+import com.android.build.api.variant.FilterConfiguration
+
 plugins {
     id("com.android.application")
 }
+
+// The ABIs we ship. Each gets its own APK (a phone only needs one) plus a universal APK.
+val abis = listOf("armeabi-v7a", "arm64-v8a", "x86_64")
+
+// -Pupdraft.bundleModels=false leaves the speech models (~113 MB) out of the APK; the app then
+// downloads them on first run (voice/ModelStore.kt). Bundled stays the default for instant startup.
+val bundleModels = (findProperty("updraft.bundleModels") as String?)?.toBoolean() ?: true
 
 android {
     namespace = "ai.updraft.app"
@@ -33,12 +42,39 @@ android {
         }
     }
 
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include(*abis.toTypedArray())
+            isUniversalApk = true
+        }
+    }
+
+    packaging {
+        // JNA also ships ABIs no Android 11+ phone runs, and Moonshine has no 32-bit x86 build.
+        jniLibs.excludes += listOf("lib/armeabi/**", "lib/mips/**", "lib/mips64/**", "lib/x86/**")
+    }
+
+    if (!bundleModels) androidResources.ignoreAssetsPatterns += listOf("!vosk-en", "!moonshine-en")
+
     // Unit tests run on the JVM; android.util.Log etc. return defaults instead of throwing.
     testOptions { unitTests.isReturnDefaultValues = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+// Distinct versionCodes per ABI APK (the store refuses two APKs with the same code):
+// versionCode * 10 + 1/2/3, and + 0 for the universal one.
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abi = output.filters.find { it.filterType == FilterConfiguration.FilterType.ABI }?.identifier
+            output.versionCode.set(output.versionCode.get()!! * 10 + (abis.indexOf(abi) + 1))
+        }
     }
 }
 
@@ -54,4 +90,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
     testImplementation("junit:junit:4.13.2")
+    // The real org.json for JVM tests (android.jar only has stubs there).
+    testImplementation("org.json:json:20240303")
 }

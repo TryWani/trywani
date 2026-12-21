@@ -9,8 +9,10 @@ cd "$(dirname "$0")/.."
 [ -f app/src/main/assets/vosk-en/am/final.mdl ] || scripts/fetch-models.sh
 [ -f app/src/main/assets/moonshine-en/encoder.ort ] || scripts/fetch-moonshine.sh
 ./gradlew testDebugUnitTest assembleRelease
-apk=app/build/outputs/apk/release/app-release.apk
-"${ANDROID_HOME:-$HOME/AppData/Local/Android/Sdk}"/build-tools/*/apksigner verify --print-certs "$apk" | head -3
-cp "$apk" app/build/outputs/apk/release/updraft.apk
-(cd app/build/outputs/apk/release && sha256sum updraft.apk > updraft.apk.sha256)
-echo "ready: app/build/outputs/apk/release/updraft.apk (+ .sha256)"
+# One APK per ABI (most phones: arm64-v8a) plus a universal one that runs everywhere.
+out=app/build/outputs/apk/release
+"${ANDROID_HOME:-$HOME/AppData/Local/Android/Sdk}"/build-tools/*/apksigner verify --print-certs "$out/app-universal-release.apk" | head -3
+cp "$out/app-universal-release.apk" "$out/updraft.apk"
+for abi in arm64-v8a armeabi-v7a x86_64; do cp "$out/app-$abi-release.apk" "$out/updraft-$abi.apk"; done
+(cd "$out" && sha256sum updraft*.apk > updraft.apk.sha256)
+echo "ready: $out/updraft.apk (universal) and updraft-<abi>.apk (+ updraft.apk.sha256)"

@@ -143,7 +143,7 @@ class HandsFree(
     @SuppressLint("MissingPermission")
     private fun loop() {
         LibVosk.setLogLevel(LogLevel.WARNINGS)
-        val model = Model(unpackModel().absolutePath)
+        val model = Model((unpackModel() ?: return).absolutePath)
         val wake = Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR)
         var lastWakeHeard = ""
         // Live words so far: the end-of-speech check looks at how the sentence ends.
@@ -391,26 +391,14 @@ class HandsFree(
         }
     }
 
-    /** Vosk needs real files, so the model ships in assets and is copied out once per version. */
-    private fun unpackModel(): File {
-        val dir = File(context.noBackupFilesDir, "vosk-en")
-        val stamp = File(dir, ".version")
-        if (stamp.exists() && stamp.readText() == MODEL_VERSION) return dir
-        dir.deleteRecursively()
-        copyAssetDir(ASSET_DIR, dir)
-        stamp.writeText(MODEL_VERSION)
-        return dir
-    }
-
-    private fun copyAssetDir(path: String, out: File) {
-        val children = context.assets.list(path).orEmpty()
-        if (children.isEmpty()) {
-            out.parentFile?.mkdirs()
-            context.assets.open(path).use { input -> out.outputStream().use { input.copyTo(it) } }
-            return
-        }
-        out.mkdirs()
-        for (child in children) copyAssetDir("$path/$child", File(out, child))
+    /**
+     * Vosk needs real files: the model dir from the APK, or the first-run download. Voice waits for
+     * it (typed commands don't); null if we were shut down first.
+     */
+    private fun unpackModel(): File? {
+        ModelStore.dir(context, ModelStore.VOSK)?.let { return it }
+        listener.onError("speech models still downloading")
+        return ModelStore.await(context, ModelStore.VOSK) { running }
     }
 
     companion object {
