@@ -420,11 +420,11 @@ class HandsFree(
          * Silence after speech that ends a command: the one delay we can't transcribe away, since
          * the user might still be mid-sentence. Short = snappy; too short cuts people off.
          */
-        private const val END_OF_SPEECH_MS = 700
+        private const val END_OF_SPEECH_MS = 600
         /** Silero VAD agrees the line is over: a shorter pause is enough. */
-        private const val VAD_END_OF_SPEECH_MS = 450
+        private const val VAD_END_OF_SPEECH_MS = 350
         /** The sentence ends on "and", "to", "that"...: they are still thinking. */
-        private const val UNFINISHED_SPEECH_MS = 1_400
+        private const val UNFINISHED_SPEECH_MS = 1_000
         /** VAD heard no speech this long, whatever the energy says (background noise). */
         private const val VAD_ONLY_END_MS = 1_200
         private const val FIRST_TURN_TIMEOUT_MS = 5_000

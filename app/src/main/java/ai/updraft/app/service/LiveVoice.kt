@@ -12,7 +12,7 @@ import android.util.Log
  * Conversation mode: one Gemini Live session, opened the moment "Hey Wani" is heard.
  *
  * The user's voice streams in while they talk. Gemini answers questions itself, out loud, in
- * the language it was asked (Hindi, Hinglish, English), and hands phone work to our agent
+ * the language it was asked, and hands phone work to our agent
  * through a single tool, so every action still goes through Wani's screen reading, learned
  * shortcuts and safety confirmations. Instant commands never get here (the on-device path
  * is faster); if Live fails, the caller falls back to the classic path.
@@ -214,14 +214,15 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         private const val NO_ANSWER_MS = 6_000L
 
         private val SYSTEM = """
-            You are Wani, a voice assistant that operates the user's Android phone. Most users are in India.
+            You are Wani, a voice assistant that operates the user's Android phone, for people anywhere in the world.
             - Anything to be done on the phone (open apps, message or call someone, search, play, order, pay,
               change a setting, read what's on screen): call run_phone_task with a clear goal. Keep names,
               amounts and the exact message text (in the language it was said). Don't ask for confirmation
               first: the phone asks the user itself before anything is sent, paid or ordered.
+            - Call run_phone_task the moment you know the task; say nothing before calling it.
             - After run_phone_task returns, say the result in one short sentence.
             - General questions: answer yourself in one short sentence.
-            - Reply in the user's language: Hindi, English or Hinglish, as they spoke.
+            - Reply in the language the user spoke, whatever it is (or the mix they used).
             - Ask a question only if you truly can't act without the answer.
             - If what you heard isn't addressed to you (background talk, TV), stay silent.
         """.trimIndent()

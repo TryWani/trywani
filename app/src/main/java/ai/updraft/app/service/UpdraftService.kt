@@ -435,7 +435,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
 
         override fun onCommand(wav: ByteArray, text: String, speechMs: Int) {
-            main.post { bubble.setState(MicBubble.State.WORKING); if (text.isNotBlank()) island.heard(text) }
+            main.post { bubble.setState(MicBubble.State.WORKING); island.working("On it…") }
             // A new command replaces whatever is still running, but only a real one. ("Hey Wani"
             // mid-task already stopped the task in onWake; this is follow-ups and barge-ins.)
             if (taskActive.get() && TranscriptCheck.judge(text, speechMs).verdict != TranscriptCheck.Verdict.GOOD) {
@@ -537,7 +537,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         live?.let { l ->
             if (instant || !l.usable || text == null) { l.abandon(); live = null; main.post { warmLive(1_000) }; return@let }
             handsFree.waitForWakeWord()
-            main.post { bubble.setState(MicBubble.State.WORKING); island.working(if (good) "“$heard”" else "…") }
+            main.post { bubble.setState(MicBubble.State.WORKING); island.working("On it…") }
             l.endOfSpeech {
                 if (live === l) live = null
                 warmLive(1_000)
@@ -553,7 +553,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         executor.stopped.set(false)
         // While working, only the wake word is live: "Hey Wani" interrupts with a new command.
         handsFree.waitForWakeWord()
-        main.post { bubble.setState(MicBubble.State.WORKING); if (heard.isNotBlank() && good) island.heard(heard) else island.working("Listening again…") }
+        main.post { bubble.setState(MicBubble.State.WORKING); island.working("On it…") }
         worker.submit { guarded {
             when {
                 instant -> onDone(executeTask(instantText!!, speak = true))
@@ -568,7 +568,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
                         taskActive.set(false)
                         notHeard("Sorry, I didn't catch that.")
                     } else {
-                        main.post { island.heard(cloud.text) }
+                        main.post { island.working("On it…") }
                         onDone(executeTask(cloud.text, speak = true))
                     }
                 }
@@ -599,11 +599,11 @@ class UpdraftService : AccessibilityService(), AgentHost {
             }
         }
 
-        override fun liveHeard(text: String) { main.post { island.heard(text) } }
+        override fun liveHeard(text: String) { Log.d(TAG, "live heard ${text.length} chars") }
 
         override fun liveSaying(text: String) {
             liveSaid = text
-            main.post { if (!taskActive.get()) island.working(text) }
+            main.post { if (!taskActive.get()) island.working("Speaking…") }
         }
 
         override fun liveSpeaking() {
@@ -668,18 +668,19 @@ class UpdraftService : AccessibilityService(), AgentHost {
     override fun confirm(question: String): Boolean {
         val latch = CountDownLatch(1)
         var allowed = false
+        Log.i(TAG, "confirm asked: ${question.replace('\n', ' ')}")
         main.post { island.working("Waiting for your OK"); panel.ask(question) { ok -> allowed = ok; latch.countDown() } }
         // Waits for a human. Stop also answers (with "no"); there is no auto-approve on timeout.
         while (!latch.await(250, TimeUnit.MILLISECONDS)) {
             if (executor.stopped.get()) { main.post { panel.reply(false) }; return false }
         }
         main.post { panel.hide() }
+        Log.i(TAG, "confirm answered: ${if (allowed && !executor.stopped.get()) "ALLOWED" else "denied"}")
         return allowed && !executor.stopped.get()
     }
 
-    override fun heard(text: String) {
-        main.post { island.heard(text) }
-    }
+    // The cloud's corrected transcript: used by the agent, never shown (see VoiceIsland.heard).
+    override fun heard(text: String) = Unit
 
     override fun status(text: String) {
         main.post { island.working(text) }
@@ -761,7 +762,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     }
 
     /** Debug builds: answer a pending confirmation from adb. */
-    fun debugAnswer(allowed: Boolean) = main.post { panel.reply(allowed) }
+    fun debugAnswer(allowed: Boolean) = main.post { Log.i(TAG, "confirm: debug bridge answers ${if (allowed) "allow" else "deny"}"); panel.reply(allowed) }
 
     private fun buzz() = runCatching {
         getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))

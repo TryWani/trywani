@@ -56,7 +56,7 @@ class ControlPanel(
             addView(row().apply {
                 addView(pill("Not now", Brand.GHOST) { reply(false) }, LinearLayout.LayoutParams(0, px(46), 1f))
                 addView(View(service), LinearLayout.LayoutParams(px(10), 1))
-                addView(pill("Allow", Brand.THERMAL) { reply(true) }, LinearLayout.LayoutParams(0, px(46), 1f))
+                addView(pill("Allow", Brand.THERMAL) { android.util.Log.i("Updraft", "confirm: Allow tapped on screen"); reply(true) }, LinearLayout.LayoutParams(0, px(46), 1f))
             })
         }
         val card = LinearLayout(service).apply {

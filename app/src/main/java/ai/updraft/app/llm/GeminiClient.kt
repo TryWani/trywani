@@ -93,7 +93,8 @@ class GeminiClient(
      */
     private fun request(system: String, userParts: JSONArray, thinking: String?): String {
         val kind = latencyKey(userParts, thinking)
-        val hedgeAfter = ((typicalMs[kind] ?: 1600L) * 5 / 2).coerceIn(2500L, 8000L)
+        // A call past ~1.7x its usual time is usually stuck behind load: ask again early (voice feels live).
+        val hedgeAfter = ((typicalMs[kind] ?: 1600L) * 17 / 10).coerceIn(1800L, 5000L)
         val results = java.util.concurrent.LinkedBlockingQueue<Result<String>>()
         fun launch(order: List<String>, name: String) = Thread({
             results.put(runCatching { requestAny(order, system, userParts, thinking) })
@@ -270,10 +271,10 @@ class GeminiClient(
         const val DEFAULT_STRONG_MODEL = "gemini-flash-lite-latest"
 
         private val HEAR_PROMPT = """
-            You hear a short voice command spoken to "Updraft", a phone assistant, in India.
+            You hear a short voice command spoken to "Wani", a phone assistant. Speakers can be from anywhere and use any language.
             Reply with JSON only: {"text": "<what was said>", "for_assistant": true|false}.
             - Leave out the wake word "Hey Wani".
-            - Hindi or Hinglish: write it in Roman letters as people type it ("YouTube kholo", "Amit ko message karo").
+            - Write it the way the speaker would type it (mixed-language speech like Hinglish or Spanglish: as typed, e.g. "YouTube kholo").
             - Spell names of people, apps and places correctly ("Amit Rai", "WhatsApp", "Swiggy").
             - for_assistant = false if it is background conversation, TV, music, or someone talking to another person.
             - No clear speech: {"text": "", "for_assistant": false}. Never invent words.
@@ -282,7 +283,7 @@ class GeminiClient(
         private val TRANSCRIBE_PROMPT = """
             You transcribe short voice commands spoken to a phone assistant.
             Reply with JSON only: {"text": "<exactly what was said>"}.
-            Keep the speaker's language (Hindi, Hinglish, English...); write Hindi in the script they'd type.
+            Keep the speaker's language, whatever it is; write it the way they'd type it.
             Leave out the wake word ("Hey Wani") if it is there. Spell names as a phone contact would.
             If there is no clear speech (silence, noise), reply {"text": ""}. Never invent words.
         """.trimIndent()
