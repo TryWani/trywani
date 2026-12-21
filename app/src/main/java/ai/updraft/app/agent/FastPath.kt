@@ -56,10 +56,13 @@ object FastPath {
     const val SAVE_EVENT = "tap Save to add the event"
 
     private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?((?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni)[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
+    /** "…please", "…for me", "…thanks" at the end: polite, not part of what to open. */
+    private val POLITE_END = Regex("""[,\s]+(?:please|for me|thanks|thank you|now|right now)$""")
     private val OPEN_EN = Regex("""^(open|launch|start|go to)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
     // Hindi / Hinglish: "youtube kholo", "youtube open karo", "youtube chalao"
     private val OPEN_HI = Regex("""^(.+?)\s+(?:app\s+)?(kholo|khol do|open karo|open kar do|chalao|chala do|खोलो|खोल दो)$""")
     private val POLITE_ANY_CASE = Regex(POLITE.pattern, RegexOption.IGNORE_CASE)
+    private val POLITE_END_ANY_CASE = Regex(POLITE_END.pattern, RegexOption.IGNORE_CASE)
     private val THEN = Regex("""\s*(?:,|\band\b|\bthen\b|\baur\b|\bphir\b)\s+""")
 
     private val NEW_TAB = Regex("""^(?:open\s+)?(?:a\s+)?new\s+(?:chrome\s+|browser\s+)?tab(?:\s+in\s+(?:chrome|the browser))?(?:\s+(?:with|for|and go to)\s+(.+))?$""")
@@ -137,6 +140,8 @@ object FastPath {
         val original = command.trim()
             .trimEnd('.', '!', '?', '।')
             .replace(POLITE_ANY_CASE, "")
+            .trim()
+            .replace(POLITE_END_ANY_CASE, "")
             .trim()
         val text = original.lowercase()
         if (text.isEmpty()) return null

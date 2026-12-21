@@ -174,24 +174,35 @@ class Executor(
                 val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 if (f != null && f.isEditable) break
                 checkNotStopped()
-                Thread.sleep(80)
+                Thread.sleep(60)
             }
-            return typeFocused(text)
+            val r = typeFocused(text)
+            if (r.ok) return r
+            // Nothing focused, but the screen has exactly one text box: that's the one.
+            return editableOnScreen()?.takeIf { setText(it, text) }?.let { ActionResult.ok("typed into the text box") } ?: r
         }
         val t = resolve(index)
         if (!t.node.isEditable) {
             // Many apps (Swiggy, Zomato, Amazon, YouTube) show a search "bar" that is really a
             // button opening a search screen. Tap it, wait for the real field, then type there.
+            // If the current screen already has text boxes, a box found right after the tap could
+            // still be one of those; only trust "the lone box" when there were none before.
+            val hadBoxes = snapshot?.elements?.any { it.editable } == true
             val tapped = tap(index, long = false)
             if (!tapped.ok) return ActionResult.fail("[$index] is not a text field")
             val deadline = System.currentTimeMillis() + 2500
             while (System.currentTimeMillis() < deadline) {
                 checkNotStopped()
-                Thread.sleep(80)
+                Thread.sleep(60)
                 val f = service.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
                 if (f != null && f.isEditable) {
                     val r = typeFocused(text)
                     return if (r.ok) ActionResult.ok("opened the search field and typed \"$text\"") else r
+                }
+                // Many search screens show their field without giving it input focus (or before
+                // they do): type into it directly instead of waiting out the deadline.
+                if (!hadBoxes) editableOnScreen()?.let { field ->
+                    if (setText(field, text)) return ActionResult.ok("opened the search field and typed \"$text\"")
                 }
             }
             val r = typeFocused(text)
@@ -207,6 +218,26 @@ class Executor(
         return if (t.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
             ActionResult.ok("typed into [$index]")
         else ActionResult.fail("could not type into [$index]")
+    }
+
+    /** The only visible, enabled text box in the app's window, or null if there are none or several. */
+    private fun editableOnScreen(): AccessibilityNodeInfo? {
+        val root = service.rootInActiveWindow ?: return null
+        val found = ArrayList<AccessibilityNodeInfo>()
+        val queue = ArrayDeque<AccessibilityNodeInfo>().apply { add(root) }
+        var visited = 0
+        while (queue.isNotEmpty() && visited++ < 600 && found.size < 2) {
+            val n = queue.removeFirst()
+            if (n.isEditable && n.isEnabled && n.isVisibleToUser) found += n
+            for (i in 0 until n.childCount) n.getChild(i)?.let(queue::add)
+        }
+        return found.singleOrNull()
+    }
+
+    private fun setText(node: AccessibilityNodeInfo, text: String): Boolean {
+        if (!node.isFocused) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
+        return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
     /**

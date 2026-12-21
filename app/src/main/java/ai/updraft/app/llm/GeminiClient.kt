@@ -156,13 +156,15 @@ class GeminiClient(
             if (out.isBlank()) throw ModelException("Gemini returned an empty answer (${candidate.optString("finishReason")})")
             return out
         } catch (e: SocketTimeoutException) {
+            conn.disconnect()
             throw ModelException("Gemini timed out", retryable = true)
         } catch (e: java.io.IOException) {
+            conn.disconnect()
             // DNS hiccups, dropped connections, Wi-Fi switching: worth another try.
             throw ModelException("Can't reach Gemini (${e.javaClass.simpleName}). Check the internet connection.", retryable = true)
-        } finally {
-            conn.disconnect()
         }
+        // No disconnect() on success: the body was read to the end, so the connection goes back
+        // to the keep-alive pool and the next step skips the TCP + TLS handshake (~0.3-0.6s).
     }
 
     private class RateLimited(message: String, retryAfterMs: Long?) : ModelException(message, true, retryAfterMs)
@@ -213,6 +215,7 @@ class GeminiClient(
             You transcribe short voice commands spoken to a phone assistant.
             Reply with JSON only: {"text": "<exactly what was said>"}.
             Keep the speaker's language (Hindi, Hinglish, English...); write Hindi in the script they'd type.
+            Leave out the wake word ("Hey Wani") if it is there. Spell names as a phone contact would.
             If there is no clear speech (silence, noise), reply {"text": ""}. Never invent words.
         """.trimIndent()
     }

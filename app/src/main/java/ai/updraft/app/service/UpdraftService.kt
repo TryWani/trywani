@@ -30,6 +30,7 @@ import ai.updraft.app.voice.HandsFree
 import ai.updraft.app.voice.SpeechToText
 import ai.updraft.app.voice.Speaker
 import ai.updraft.app.voice.TranscriptCheck
+import ai.updraft.app.voice.ContactNames
 import ai.updraft.app.voice.VoiceRecorder
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -111,6 +112,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     /** What Live last said, for the island once it has finished speaking. */
     @Volatile private var liveSaid = ""
+    private lateinit var contactNames: ContactNames
     private val chime by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
     private val listening: Boolean get() = ::handsFree.isInitialized && handsFree.mode == HandsFree.Mode.COMMAND
 
@@ -129,7 +131,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }).also { it.attach() }
         // On-device speech-to-text: load + warm up now, so the first command is already fast.
         stt = SpeechToText(this).also { it.load() }
-        handsFree = HandsFree(this, voiceListener, stt) { executor.appNames() }
+        contactNames = ContactNames(this)
+        // Hints for the on-device speech model: app names, then contact names ("call Amit Rai").
+        handsFree = HandsFree(this, voiceListener, stt) { executor.appNames() + contactNames.names() }
         executor = Executor(this, overlay) { hidden -> setOwnUiHidden(hidden) }
         worker = Executors.newSingleThreadExecutor { r -> Thread(r, "updraft-actions") }
         debugBridge = DebugBridge.registerIfDebuggable(this)
@@ -492,6 +496,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
         // Never transcribe silence: speech models make up commands out of it.
         if (voiced < VoiceRecorder.MIN_SPEECH_FRAMES) return notHeard("I didn't hear anything — is the mic on?")
+        // Over 10 s of speech is a TV, a conversation or a monologue, not a command: say so at once
+        // instead of sending it to the cloud and waiting for a confused answer.
+        if (speechMs > MAX_SPEECH_MS) return notHeard("Sorry, didn't catch that.")
 
         val model = Prefs(this).modelClient()
         val onDevice = stt.ready
@@ -790,6 +797,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         if (::speaker.isInitialized) speaker.shutdown()
         if (::handsFree.isInitialized) handsFree.shutdown()
         if (::stt.isInitialized) stt.close()
+        if (::contactNames.isInitialized) contactNames.close()
         live?.abandon()
         standby?.abandon()
         chime?.release()
@@ -802,6 +810,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         private const val CHANNEL = "listening"
         private const val NOTIFICATION_ID = 1
         private const val STOPPED = "Stopped."
+        /** Longest speech worth treating as a command. */
+        private const val MAX_SPEECH_MS = 10_000
         @Volatile var instance: UpdraftService? = null
             private set
     }

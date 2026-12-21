@@ -7,6 +7,9 @@ import android.util.Log
 import ai.updraft.app.llm.GeminiClient
 import ai.updraft.app.llm.ModelClient
 import ai.updraft.app.llm.ModelException
+import ai.updraft.app.voice.SpeechToText
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /** What the agent needs from the service around it. */
@@ -51,8 +54,12 @@ class Agent(
     private val playbooks: Playbooks? = (host as? Context)?.let { Playbooks.load(it) },
 ) {
     /**
-     * [spoken]: the goal as recorded speech. Then the first model call hears it and plans in
-     * the same round trip (no separate transcription), and [goal] is only a rough local guess.
+     * [spoken]: the goal as recorded speech; [goalText] is then the on-device transcript.
+     *  - With a transcript, step 1 is planned from it at once while the model transcribes the
+     *    audio in parallel. If the two agree (most English commands) nothing was lost; if not
+     *    (names, Hindi, Hinglish) step 1 is planned again from what the model heard. Sending the
+     *    audio inside the planning call instead would slow every voice task by ~1.5-3.5 s.
+     *  - Without one, the first model call hears the audio and plans in the same round trip.
      */
     fun run(goalText: String, spoken: ByteArray? = null): TaskResult {
         val started = System.currentTimeMillis()
@@ -90,6 +97,17 @@ class Agent(
     private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
         goal = goalText
         var audio = spoken
+        // A good on-device transcript: plan from it now, and let the model hear the audio in
+        // parallel (names, Hindi, "was that even meant for me?"). Checked before step 1 acts.
+        var hearing: FutureTask<GeminiClient.Heard?>? = null
+        val listener = model as? GeminiClient
+        if (audio != null && goal.isNotBlank() && listener != null) {
+            val clip = audio
+            val guess = goal
+            hearing = FutureTask<GeminiClient.Heard?> { runCatching { listener.hear(clip, guess) }.getOrElse { Log.w(TAG, "hear: ${it.message}"); null } }
+            Thread(hearing, "updraft-hear").start()
+            audio = null
+        }
         val history = ArrayList<String>()
         /** Risky actions (send, pay, order) the user already allowed in this task. */
         val confirmedRisky = HashSet<String>()
@@ -103,8 +121,9 @@ class Agent(
         var previousScreen: String? = null
         // Planner and escalation state.
         val planner = strong?.let { Planner(it, trace) }
-        // Typed goal: plan in parallel with the first screen read. Spoken goal: once step 1 heard it.
-        var pending: Planner.Pending? = if (spoken == null) planner?.start(goal, null, playbooks?.forPrompt(goal, null)) else null
+        // Known goal (typed, or a good on-device transcript): plan in parallel with the first
+        // screen read. Audio only: once step 1 heard it.
+        var pending: Planner.Pending? = if (audio == null) planner?.start(goal, null, playbooks?.forPrompt(goal, null)) else null
         var plan: Planner.Plan? = null
         val screens = ArrayList<String>()
         var noEffectInARow = 0
@@ -166,11 +185,26 @@ class Agent(
             host.status("Thinking… (step $step)")
             val started = System.currentTimeMillis()
             val notes = playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage)
-            val reply = try {
-                if (rescuer != null) timed("escalate") { callModel(goal, history, before, image, audio, notes, plan, trouble, rescuer) }
-                else timed("model") { callModel(goal, history, before, image, audio, notes, plan) }
-            } catch (e: ModelException) {
-                return TaskResult(false, e.message ?: "Model error", step - 1)
+            fun ask(sound: ByteArray?): String =
+                if (rescuer != null) timed("escalate") { callModel(goal, history, before, image, sound, notes, plan, trouble, rescuer) }
+                else timed("model") { callModel(goal, history, before, image, sound, notes, plan) }
+            var reply = try { ask(audio) } catch (e: ModelException) { return TaskResult(false, e.message ?: "Model error", step - 1) }
+            hearing?.let { task ->
+                hearing = null
+                val heard = timed("hear") { runCatching { task.get(12, TimeUnit.SECONDS) }.getOrNull() }
+                val text = heard?.text?.let { SpeechToText.withoutWakeWord(it).trim() }.orEmpty()
+                if (heard != null && !heard.forAssistant) {
+                    Log.i(TAG, "not a request to Wani: \"$text\"")
+                    return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                }
+                val same = text.isEmpty() || sameWords(text, goal)
+                Log.i(TAG, "model heard \"$text\", on-device \"$goal\": ${if (same) "same, keep the plan" else "different, plan again"}")
+                if (!same) {
+                    goal = text
+                    host.heard(text)
+                    if (planner != null) pending = planner.start(goal, before, playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage))
+                    reply = try { ask(null) } catch (e: ModelException) { return TaskResult(false, e.message ?: "Model error", step - 1) }
+                }
             }
             Log.i(TAG, "step $step (${System.currentTimeMillis() - started}ms${if (rescuer != null) ", strong" else ""}): $reply")
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
@@ -303,6 +337,23 @@ class Agent(
      * If it still equals [before], keeps looking a little longer: taps often take a moment to show
      * their effect, and reading too early makes the model tap again (toggling switches twice).
      */
+    /** Two transcripts of the same command: equal apart from case, punctuation and small slips. */
+    private fun sameWords(a: String, b: String): Boolean {
+        fun norm(s: String) = s.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        val x = norm(a); val y = norm(b)
+        if (x == y) return true
+        if (x.isEmpty() || y.isEmpty()) return false
+        // Character edit distance, as a share of the longer text.
+        val prev = IntArray(y.length + 1) { it }
+        val cur = IntArray(y.length + 1)
+        for (i in 1..x.length) {
+            cur[0] = i
+            for (j in 1..y.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            System.arraycopy(cur, 0, prev, 0, cur.size)
+        }
+        return prev[y.length] <= maxOf(x.length, y.length) * 0.12
+    }
+
     /** At most 2 lines (or 5%) differ, and the line count is the same. */
     private fun nearlySame(a: String, b: String): Boolean {
         val x = a.lines(); val y = b.lines()
@@ -323,14 +374,14 @@ class Agent(
         // The screen went quiet and visibly changed: one read is enough (reads cost 0.2-1.5s).
         val first = executor.snapshot
         // Apps that are still loading look "quiet" too, so a lone read must show real content.
-        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 8 &&
+        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 4 &&
             first.elements.none { it.label.contains("loading", ignoreCase = true) }
         if (quiet && firstFull && prev != before) {
             Log.i(TAG, "settle: idle ${t1 - t0}ms, reads ${host.now() - t1}ms x1 (quiet)")
             return prev
         }
         while (host.now() - start < 2000 && !executor.stopped.get()) {
-            Thread.sleep(120)
+            Thread.sleep(70)
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot

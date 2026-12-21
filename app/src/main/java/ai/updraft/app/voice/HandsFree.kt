@@ -152,7 +152,7 @@ class HandsFree(
         // the moment the speaker stops.
         fun beginCommand() {
             partialText = ""
-            stt.setKeyterms(listOf("Updraft") + keyterms())
+            stt.setKeyterms(listOf("Wani") + keyterms())
             stt.begin { partial ->
                 val clean = SpeechToText.withoutWakeWord(partial)
                 partialText = clean
