@@ -1,0 +1,5 @@
+title: Uber Eats
+names: uber eats, ubereats
+packages: com.ubercab.eats
+- Search: "Search" in the bottom bar or the search box at the top; open the store, tap an item, choose options, "Add to cart"/"Add".
+- "View cart" then "Go to checkout"; placing the order costs money: stop and confirm with the user.

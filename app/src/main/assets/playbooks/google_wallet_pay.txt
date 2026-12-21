@@ -1,0 +1,6 @@
+title: Google Pay / Wallet
+names: google pay, gpay, g pay, google wallet, wallet
+packages: com.google.android.apps.nbu.paisa.user, com.google.android.apps.walletnfcrel
+- Google Pay (India, UPI): search or "Pay contacts"/"Pay phone number", enter the amount, then "Pay"; it asks for the UPI PIN - the user must enter it, never type it.
+- Google Wallet holds cards and passes; tap a card or pass to open it.
+- Any payment needs the user's explicit OK.

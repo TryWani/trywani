@@ -1,0 +1,5 @@
+title: Snapchat
+names: snapchat
+packages: com.snapchat.android
+- Opens on the camera. Chat: the chat bubble icon in the bottom bar; search friends with the magnifier at the top.
+- In a chat: type in "Send a chat" and press send.

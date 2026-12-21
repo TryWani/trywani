@@ -1,0 +1,5 @@
+title: Airbnb
+names: airbnb, air bnb
+packages: com.airbnb.android
+- "Where to?" search at the top; pick the place, dates and guests, then "Search".
+- Open a listing; "Reserve" leads to payment: stop and confirm with the user.

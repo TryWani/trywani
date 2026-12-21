@@ -1,0 +1,5 @@
+title: eBay
+names: ebay
+packages: com.ebay.mobile
+- Search: "Search on eBay" bar at the top. Listings may be auctions ("Place bid") or "Buy It Now".
+- Bids and purchases cost money: confirm with the user first.

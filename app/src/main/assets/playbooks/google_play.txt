@@ -1,0 +1,7 @@
+title: Google Play Store
+names: play store, google play, playstore
+words: install, update apps
+packages: com.android.vending
+- Search: "Search apps & games" bar at the top; tap the exact app (check the developer), then "Install".
+- Updates: profile icon (top right) > "Manage apps & device".
+- Deep link: market://details?id=<package> opens an app's page.

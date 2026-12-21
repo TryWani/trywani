@@ -1,0 +1,5 @@
+title: DoorDash
+names: doordash, door dash
+packages: com.dd.doordash
+- Search: "Search" in the bottom bar; open the store, tap an item, choose options, "Add to cart".
+- Cart: the cart button at the bottom; checkout ("Place order") costs money: stop and confirm with the user.

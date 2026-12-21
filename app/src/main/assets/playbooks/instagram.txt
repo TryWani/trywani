@@ -1,0 +1,7 @@
+title: Instagram
+names: instagram, insta
+packages: com.instagram.android
+- Search: magnifier in the bottom bar, then the search box at the top.
+- Direct messages: the messenger/paper-plane icon at the top right of the home feed; open a chat, type in "Message…", then "Send".
+- Posting is a multi-screen flow (+ button); never publish without the user's OK.
+- Dismiss "Turn on notifications"/"Save login info" with "Not now".

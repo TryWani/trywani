@@ -1,0 +1,7 @@
+title: Phone
+names: phone app, dialer
+words: call, dial
+packages: com.google.android.dialer, com.samsung.android.dialer, com.android.dialer
+- Tabs at the bottom: Favorites/Recents/Contacts/Keypad. Search contacts with the search bar at the top.
+- To call: open the contact and tap the call (phone) icon, or type the number on the keypad and press the green call button.
+- Placing a call is real: make sure the name/number is right. Deep link: tel:<number> opens the dialer with the number (doesn't call).

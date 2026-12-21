@@ -1,0 +1,6 @@
+title: Booking.com
+names: booking com
+words: hotel
+packages: com.booking
+- Search: destination box, then dates and guests, then "Search". Open a property, "Select rooms"/"Reserve".
+- Reserving and paying need the user's OK; stop at the final booking step.

@@ -1,0 +1,5 @@
+title: AliExpress
+names: aliexpress, ali express
+packages: com.alibaba.aliexpresshd
+- Search bar at the top of the home screen. Expect many promo popups/coupons: close them with the X.
+- Product page: choose variant (color/size) in the options sheet, then "Add to cart". Buying needs the user's OK.

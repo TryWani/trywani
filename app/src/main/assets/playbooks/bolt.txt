@@ -1,0 +1,5 @@
+title: Bolt
+names: bolt
+packages: ee.mtakso.client
+- "Where to?" box on the main screen; pick the destination suggestion, then a ride category.
+- Ordering a ride costs money: confirm with the user before the final order button.

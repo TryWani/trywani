@@ -1,0 +1,5 @@
+title: Lyft
+names: lyft
+packages: me.lyft.android
+- "Where are you going?" box: type the destination, pick the suggestion, choose a ride type.
+- Requesting a ride costs money: confirm with the user before the final request button.

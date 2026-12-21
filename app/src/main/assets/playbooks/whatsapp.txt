@@ -1,0 +1,8 @@
+title: WhatsApp
+names: whatsapp, whats app
+packages: com.whatsapp, com.whatsapp.w4b
+- Chats tab: search icon/bar at the top; type the contact name and tap the matching chat (check the exact name).
+- In a chat: type in the "Message" box; the mic button turns into "Send" after typing. A sent message appears as a new bubble.
+- New chat with someone not in the list: the chat/pencil button at the bottom right, then search contacts.
+- Popups ("Back up your chats", update, new features): "Not now" / "Later" / close.
+- Deep link: https://wa.me/<number with country code>?text=<text> opens a prefilled chat (still needs Send).
