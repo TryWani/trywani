@@ -1,12 +1,12 @@
 name: Bug report
-description: Something Updraft did wrong, or didn't do
+description: Something Wani did wrong, or didn't do
 labels: [bug]
 body:
   - type: textarea
     id: said
     attributes:
       label: What did you say or type?
-      placeholder: "Hey Updraft, open WhatsApp and message Amit that I'll be late"
+      placeholder: "Hey Wani, open WhatsApp and message Amit that I'll be late"
     validations:
       required: true
   - type: textarea
@@ -25,8 +25,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Updraft version
-      description: Shown at the bottom of the Updraft app, or `adb shell dumpsys package ai.updraft.app | grep versionName`
+      label: Wani version
+      description: Shown at the bottom of the Wani app, or `adb shell dumpsys package ai.updraft.app | grep versionName`
   - type: textarea
     id: logs
     attributes:

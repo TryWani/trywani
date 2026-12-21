@@ -1,0 +1,26 @@
+name: Feature request
+description: Something you'd like Wani to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: want
+    attributes:
+      label: What would you like to say or do?
+      placeholder: "Hey Wani, order my usual from Swiggy"
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why is this useful, and how do you do it today?
+    validations:
+      required: true
+  - type: input
+    id: apps
+    attributes:
+      label: Apps involved (if any)
+      placeholder: Swiggy, Google Maps
+  - type: textarea
+    id: ideas
+    attributes:
+      label: Ideas for how it could work (optional)

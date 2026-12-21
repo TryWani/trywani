@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security or privacy vulnerability
+    url: https://github.com/Rohit-3D2Y/trywani/security/advisories/new
+    about: Please report security and privacy issues privately, not as a public issue.
