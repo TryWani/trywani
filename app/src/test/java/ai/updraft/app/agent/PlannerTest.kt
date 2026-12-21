@@ -37,6 +37,7 @@ class PlannerTest {
         assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("turn on dark mode"))
         assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("Turn off dark theme."))
         assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("turn on battery saver"))
+        assertEquals("android.settings.DEVICE_INFO_SETTINGS", Planner.localLink("open settings and tell me which Android version this phone has"))
         assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("open settings and tap battery"))
         assertEquals("android.settings.WIFI_SETTINGS", Planner.localLink("open wifi settings"))
         assertEquals("android.settings.DISPLAY_SETTINGS", Planner.localLink("set the screen brightness to maximum"))

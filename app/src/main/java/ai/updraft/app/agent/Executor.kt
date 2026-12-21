@@ -360,6 +360,9 @@ class Executor(
         val intent = service.packageManager.getLaunchIntentForPackage(match.second)
             ?: return ActionResult.fail("${match.first} can't be opened")
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+        // Settings resumes whatever page it was left on (seen: a vendor "Personalise" page, its own
+        // search), and the agent then hunts for the main list. Always start Settings at the top.
+        if (match.second == "com.android.settings") intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
         service.startActivity(intent)
         if (!waitUntilShown) return ActionResult.ok("opened ${match.first}")
         // Wait (up to 5s) until the app is actually in front, so the next screen read shows it.

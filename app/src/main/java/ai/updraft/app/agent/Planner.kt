@@ -135,6 +135,7 @@ class Planner(private val model: ModelClient, private val trace: ((String) -> Un
             w("brightness|screen timeout|display settings|font size|brillo") to "android.settings.DISPLAY_SETTINGS",
             w("location|gps|ubicaci[oó]n") to "android.settings.LOCATION_SOURCE_SETTINGS",
             w("storage|almacenamiento") to "android.settings.INTERNAL_STORAGE_SETTINGS",
+            w("android version|about (?:this |the )?phone|build number|model number|phone model|software version|security patch") to "android.settings.DEVICE_INFO_SETTINGS",
             w("ringtone|sound settings|vibration|do not disturb") to "android.settings.SOUND_SETTINGS",
             w("language|idioma") to "android.settings.LOCALE_SETTINGS",
             w("date and time|time zone|timezone") to "android.settings.DATE_SETTINGS",

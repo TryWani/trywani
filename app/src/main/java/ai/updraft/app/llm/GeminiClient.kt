@@ -93,8 +93,10 @@ class GeminiClient(
      */
     private fun request(system: String, userParts: JSONArray, thinking: String?): String {
         val kind = latencyKey(userParts, thinking)
-        // A call past ~1.7x its usual time is usually stuck behind load: ask again early (voice feels live).
-        val hedgeAfter = ((typicalMs[kind] ?: 1600L) * 17 / 10).coerceIn(1800L, 5000L)
+        // A call past ~1.6x its usual *fast* time is stuck in a queue (same request: 1 s or 11 s on
+        // the free tier), not thinking: ask again early. [typicalMs] tracks the fast calls, so slow
+        // ones can't push the hedge out (they had: 4 s waits before re-asking a 1 s call).
+        val hedgeAfter = ((typicalMs[kind] ?: 1200L) * 16 / 10).coerceIn(1400L, 3500L)
         val results = java.util.concurrent.LinkedBlockingQueue<Result<String>>()
         fun launch(order: List<String>, name: String) = Thread({
             results.put(runCatching { requestAny(order, system, userParts, thinking) })
@@ -108,11 +110,29 @@ class GeminiClient(
         if (first != null) return first.getOrThrow()
         android.util.Log.i("Updraft", "gemini: no answer from $model in ${hedgeAfter}ms, asking again in parallel")
         launch(order.drop(1) + order.first(), "updraft-gemini-hedge")
-        val a = results.take()
-        if (a.isSuccess) return a.getOrThrow()
-        // One failed: the other may still answer.
-        val b = results.poll(30, java.util.concurrent.TimeUnit.SECONDS) ?: return a.getOrThrow()
-        return if (b.isSuccess) b.getOrThrow() else a.getOrThrow()
+        var launched = 2
+        var failure: Result<String>? = null
+        var waited = hedgeAfter
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline) {
+            // Still nothing a while later: a third model, on its own queue.
+            val r = if (launched == 2) results.poll(hedgeAfter, java.util.concurrent.TimeUnit.MILLISECONDS)
+                else results.poll(deadline - System.currentTimeMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (r == null) {
+                if (launched == 2) {
+                    waited += hedgeAfter
+                    android.util.Log.i("Updraft", "gemini: still nothing after ${waited}ms, a third try")
+                    launch(order.drop(2) + order.take(2), "updraft-gemini-hedge2")
+                    launched = 3
+                }
+                continue
+            }
+            if (r.isSuccess) return r.getOrThrow()
+            failure = r
+            // Every try failed: give up with the error.
+            if (--launched == 0) break
+        }
+        return (failure ?: Result.failure(ModelException("no answer in 30 s"))).getOrThrow()
     }
 
     /** Calls of the same shape take about as long: text only vs with media, thinking or not. */
@@ -132,7 +152,8 @@ class GeminiClient(
                 // Capped: one hung call must not push the hedge out for the calls after it.
                 val ms = (System.currentTimeMillis() - t).coerceAtMost(4000)
                 val key = latencyKey(userParts, thinking)
-                typicalMs[key] = typicalMs[key]?.let { (it * 3 + ms) / 4 } ?: ms
+                // The usual *fast* time: quick to follow faster calls, slow to drift up on queued ones.
+                typicalMs[key] = typicalMs[key]?.let { if (ms < it) (it + ms) / 2 else it + (ms - it) / 10 } ?: minOf(ms, 2000)
                 return out
             } catch (e: ModelException) {
                 if (e.rateLimited) {

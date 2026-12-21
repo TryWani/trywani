@@ -438,7 +438,7 @@ class Agent(
             Log.i(TAG, "settle: idle ${t1 - t0}ms, reads ${host.now() - t1}ms x1 (quiet)")
             return prev
         }
-        while (host.now() - start < (if (prev.contains("loading", ignoreCase = true)) 3000 else 2000) && !executor.stopped.get()) {
+        while (host.now() - start < (if (prev.contains("loading", ignoreCase = true)) 3000 else 1400) && !executor.stopped.get()) {
             Thread.sleep(70)
             val cur = executor.run(Action.Read).message
             reads++
@@ -450,7 +450,7 @@ class Agent(
             if (cur == prev) sameReads++ else sameReads = 0
             // Near-identical counts as stable: carousels and timers tick forever on many screens.
             val stable = (!blank && (cur == prev || nearlySame(prev, cur))) || sameReads >= 2
-            val changedOrWaitedEnough = cur != before || host.now() - start > 900
+            val changedOrWaitedEnough = cur != before || host.now() - start > 600
             // "Loading…" holds still too: a page that is still filling in isn't settled yet.
             val loading = snap != null && snap.elements.any { it.label.contains("loading", ignoreCase = true) }
             if (stable && changedOrWaitedEnough && !(loading && host.now() - start < 3000)) { why = "stable"; prev = cur; break }
