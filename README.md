@@ -1,87 +1,187 @@
+<div align="center">
+
+<img src="docs/brand/updraft-icon-orange.svg" alt="Wani logo" width="96" height="96" />
+
 # Wani
 
-Voice + screen agent for Android: say what you want, Wani reads the screen and taps, types and scrolls for you.
+**A voice and screen agent for Android.**
+Say what you want. Wani reads the screen, then taps, types and scrolls for you.
 
-## Status: step 3 — voice works (hold the floating mic, speak, it does it and answers aloud)
+[![CI](https://github.com/Rohit-3D2Y/trywani/actions/workflows/ci.yml/badge.svg)](https://github.com/Rohit-3D2Y/trywani/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Android 11+](https://img.shields.io/badge/Android-11%2B-3DDC84?logo=android&logoColor=white)
+![Kotlin](https://img.shields.io/badge/Kotlin-JVM%2017-7F52FF?logo=kotlin&logoColor=white)
 
-- `agent/ScreenReader.kt` turns the accessibility tree into a numbered list the model will read.
-- `agent/Executor.kt` runs actions (tap, type, scroll, swipe, back/home, open app) with safety checks:
-  targets are re-checked right before input, no automatic retries, a stop flag blocks all input.
-- `service/HighlightOverlay.kt` shows what is about to be touched.
-- Kill switch: press **Volume Down** while Wani is acting.
+[Features](#features) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Docs](#documentation) · [Contributing](#contributing)
 
-## Build & run (emulator)
+</div>
+
+---
+
+> [!NOTE]
+> Wani is early-stage software (v0.1). It runs on real phones every day, but expect rough edges.
+> It acts on your behalf in other apps, so read the [privacy and safety notes](docs/privacy-and-safety.md) before you try it.
+
+## Features
+
+- **Hands-free voice.** Say *"Hey Wani"*. The wake word is detected offline on the phone and no audio
+  leaves the device until you say it. You can also tap the floating bubble, the Quick Settings tile,
+  the home-screen widget or the notification.
+- **On-device speech-to-text.** [Moonshine](https://github.com/moonshine-ai/moonshine) transcribes while
+  you speak, so the text is ready a few milliseconds after you stop.
+- **Conversation mode.** With a Gemini key, voice can go through Gemini Live for spoken replies in the
+  language you used, including Hindi and Hinglish. You can talk over a reply to interrupt it.
+- **Works in any app.** The agent reads the accessibility tree (and a screenshot when it needs one), then
+  plans and runs taps, typing, scrolling, swipes and deep links.
+- **Instant commands.** Common requests such as *"open YouTube"*, *"torch on"*, *"set a timer for 5 minutes"*,
+  *"text Amit I'm late"* or *"navigate to the airport"* skip the model and run in well under a second.
+- **Learned shortcuts.** Each finished task is remembered as the steps that worked and replayed without
+  model calls the next time you ask for something similar.
+- **App playbooks.** Short notes for 40+ popular apps (WhatsApp, Gmail, Maps, Uber, Swiggy, Spotify, …)
+  keep the agent from guessing where things are.
+- **Safety first.** Wani asks before it sends, pays, deletes, books or posts. Banking, payment,
+  password-manager and health apps are masked. Press **Volume Down** at any time to stop it.
+
+<p align="center">
+  <img src="docs/screens/step2-confirm.png" alt="Wani asking for approval before sending a message" width="240" />
+  &nbsp;&nbsp;
+  <img src="docs/screens/step3-bubble.png" alt="The floating mic bubble: idle, listening and working" width="520" />
+</p>
+
+## Requirements
+
+| | |
+|---|---|
+| Phone | Android 11 (API 30) or newer. `arm64-v8a`, `armeabi-v7a` and `x86_64` builds are produced. |
+| Build machine | JDK 17 and the Android SDK (the JDK bundled with Android Studio works). |
+| Model key | A [Google AI Studio](https://aistudio.google.com/apikey) Gemini API key. The free tier is enough to try it. |
+
+## Quick start
 
 ```bash
-export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
-scripts/fetch-models.sh      # offline wake-word model (Vosk, 68 MB)
-scripts/fetch-moonshine.sh   # on-device speech-to-text model (Moonshine Tiny Streaming, 45 MB)
-./gradlew assembleDebug        # or: ./gradlew installDebug (picks the phone's ABI)
-adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk   # or app-universal-debug.apk
-# enable the service (emulator / dev only; on a phone use Settings > Accessibility > Wani)
-adb shell settings put secure enabled_accessibility_services ai.updraft.app/ai.updraft.app.service.UpdraftService
+git clone https://github.com/Rohit-3D2Y/trywani.git
+cd trywani
+
+# 1. Fetch the on-device speech models (kept out of git)
+scripts/fetch-models.sh       # wake word: Vosk small English, ~68 MB
+scripts/fetch-moonshine.sh    # speech-to-text: Moonshine Tiny Streaming, ~45 MB
+
+# 2. Build and install on a connected phone or emulator
+./gradlew installDebug
 ```
 
-APK size: there is one APK per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) plus a universal one,
-each with its own versionCode. The speech models are bundled when the fetch scripts have been run
-(instant voice on first start). `./gradlew assembleDebug -Pupdraft.bundleModels=false` leaves them
-out (~31 MB instead of ~113 MB for arm64): the app then downloads them on first run
-(`voice/ModelStore.kt`, ~86 MB, SHA-256 checked, resumes after failures). Voice is off until they
-are in; typed commands work meanwhile. `adb logcat -s Wani | grep model` shows progress.
+Then on the phone:
 
-| debug APK              | models bundled | without models |
-|------------------------|---------------:|---------------:|
-| arm64-v8a              |         113 MB |          31 MB |
-| armeabi-v7a            |         108 MB |          26 MB |
-| x86_64                 |         115 MB |          33 MB |
-| universal              |         163 MB |          81 MB |
-| (before: one APK)      |         173 MB |              — |
+1. Open **Wani** and follow the setup card: grant the microphone, notifications and (optionally) contacts.
+2. Turn Wani on under **Settings › Accessibility › Wani**.
+3. Paste your Gemini API key in the app.
+4. Say **"Hey Wani, turn on dark mode"**.
 
-Privacy: in banking, payment, password-manager, authenticator and health apps (`agent/Sensitive.kt`)
-the agent still sees the layout and button names, but numbers, amounts, emails and text-field
-contents are masked, and no screenshots are taken. Every task is logged (goal, outcome, actions;
-no screen content) to `files/activity.jsonl`; `adb shell am broadcast -a ai.updraft.LOG -p ai.updraft.app`
-writes the last 20 to `files/last_result.txt`.
+> [!TIP]
+> On an emulator you can enable the accessibility service from the command line:
+> `adb shell settings put secure enabled_accessibility_services ai.updraft.app/ai.updraft.app.service.UpdraftService`
 
-Drive it from the PC (debug builds only):
+Skipping the model fetch is fine for compiling and for CI. For smaller APKs that download the models on
+first run, or for signed release builds, see [Building and releasing](docs/development.md#building).
 
-```bash
-scripts/ud.sh read
-scripts/ud.sh "open Settings"
-scripts/ud.sh "tap 0"
-scripts/ud.sh "type 1 battery"
-scripts/ud.sh "scroll down"
-scripts/ud.sh back
-scripts/ud.sh stop     # / resume
-scripts/task.sh "turn on dark mode"   # run a whole task, prints each agent step
-scripts/ud.sh allow    # / deny — answer a pending confirmation
-scripts/voice.sh cmd.wav               # feed a 16 kHz mono WAV as if spoken into the mic bubble
-scripts/bench.sh [task...]             # benchmark; per-task logs + traces in build/bench/
+## How it works
+
+```
+ "Hey Wani" ──► wake word (Vosk, offline) ──► speech-to-text (Moonshine, on device)
+                                                        │
+                                                        ▼
+       ┌──────────────── command router ───────────────────────────────┐
+       │ 1. Instant command?   ──► Android intents / APIs, no model     │
+       │ 2. Learned shortcut?  ──► replay remembered steps, no model    │
+       │ 3. Otherwise          ──► agent loop                           │
+       └───────────────────────────────────────────────────────────────┘
+                                                        │
+   agent loop:  read screen ─► Gemini picks 1–4 actions ─► safety gate ─► execute ─► verify
+                (accessibility tree,       (fast model;          (Allow / Deny     (re-check target
+                 screenshot on request)     strong model plans    on risky taps)    before input)
+                                            and rescues)
 ```
 
-Model key (debug): `adb shell am broadcast -a ai.updraft.SETKEY -p ai.updraft.app --es key "$KEY"`,
-or paste it in the app. Default model `gemini-flash-lite-latest` with minimal thinking (~0.5–1.5s/step);
-full Flash took 20–60s/step on the free tier.
+The full tour, with the source file for every box, is in [docs/architecture.md](docs/architecture.md).
+
+## Documentation
+
+| Guide | What's in it |
+|---|---|
+| [Architecture](docs/architecture.md) | Components, the agent loop, voice pipeline, source layout |
+| [Development](docs/development.md) | Building, APK variants, the adb debug bridge, tests, benchmark, releases |
+| [Privacy and safety](docs/privacy-and-safety.md) | What leaves the phone, sensitive-app masking, confirmations, the kill switch |
+| [Writing app playbooks](docs/playbooks.md) | How to teach Wani about a new app |
+| [Contributing](CONTRIBUTING.md) | Workflow, code style, licensing rules for borrowed code |
+| [Security policy](SECURITY.md) | How to report a vulnerability |
+| [Third-party notices](THIRD_PARTY_NOTICES.md) | Libraries, models and design references we use |
+
+## Benchmarks
+
+`scripts/bench.sh` runs a fixed set of everyday tasks on a real device and checks the real device state
+afterwards (for example, that Wi-Fi really is off). On the original 7-task set, the reliability pass took
+the agent from **5/7 passing at 5.6 steps and 14.0 s on average** to **7/7 passing at about 4.5 steps and
+12 s**. The suite has since grown. See [docs/development.md](docs/development.md#benchmark).
 
 ## Roadmap
 
-1. ✅ Eyes + hands (accessibility service, overlay, debug bridge)
-2. ✅ Agent loop: screen → Gemini → action → verify, Allow/Deny gate, floating Stop
-   - "turn on dark mode": 4 steps, 6.5s · "text 5551234 saying hi": 9 steps, asks before Send
-3. ✅ Voice: floating mic bubble (hold to talk), spoken replies
-   - Speech-to-text runs on the phone (Moonshine Tiny Streaming, English): audio is transcribed
-     while you talk, so the text is ready a few ms after you stop. No audio leaves the phone.
-   - "open settings and tell me how much storage is used" → spoken answer in ~5s total
-   - Next: always-listening / realtime (Gemini Live), Hindi + Hinglish testing
-4. Safety gate: confirm before send / pay / delete; floating stop button
-5. ✅ Reliability + speed pass (benchmark: `scripts/bench.sh`, 7 real tasks checked against device state)
-   - before: 5/7 passed, 5.6 steps, 14.0s avg · after: 7/7 passed (twice), ~4.5 steps, ~12s avg
-   - stable-screen reads (no mid-animation reads), moved-target re-find, 1–4 actions per model call,
-     "screen changed?" feedback, slider control (`set N value`), verified typing, model rotation on
-     free-tier rate limits, full prompt traces in files/trace.txt (debug)
-6. iOS guide-mode companion
+- [x] Eyes and hands: accessibility service, on-screen cursor overlay, debug bridge
+- [x] Agent loop with an Allow/Deny gate and a floating Stop button
+- [x] Voice: wake word, on-device speech-to-text, spoken replies
+- [x] Reliability and speed pass with a real-device benchmark
+- [x] Conversation mode over Gemini Live with barge-in
+- [x] Instant commands, learned shortcuts and app playbooks
+- [ ] More on-device languages (Hindi and Hinglish currently go through the cloud)
+- [ ] Pluggable model providers beyond Gemini
+- [ ] iOS guide-mode companion
 
-## Licensing rule
+## Contributing
 
-Only copy code from MIT / Apache-2.0 projects and record it in `THIRD_PARTY_NOTICES.md`.
-Never copy from GPL / AGPL / non-commercial projects (e.g. Blurr, mobilerun-portal, droid, Open-Interface).
+Contributions are welcome: bug reports, new app playbooks, fixes and features. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md). Please note the **licensing rule**: only borrow code from MIT or
+Apache-2.0 projects, and record it in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Found a bug? [Open an issue](https://github.com/Rohit-3D2Y/trywani/issues/new/choose).
+Found a security problem? Please follow [SECURITY.md](SECURITY.md) and don't file it publicly.
+
+## License
+
+Wani is released under the [MIT License](LICENSE). Bundled libraries and models keep their own
+licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+---
+
+## Contributors
+
+Wani is built by these people. Thank you!
+
+<table>
+  <tr>
+    <td align="center">
+      <a href="https://github.com/Rohit-3D2Y">
+        <img src="https://github.com/Rohit-3D2Y.png?size=100" width="80" alt="Rohit-3D2Y" /><br />
+        <sub><b>Rohit Tiwari</b></sub>
+      </a><br />
+      <sub>Creator · agent loop, voice, Live conversation</sub>
+    </td>
+    <td align="center">
+      <a href="https://github.com/ReservedSnow673">
+        <img src="https://github.com/ReservedSnow673.png?size=100" width="80" alt="ReservedSnow673" /><br />
+        <sub><b>ReservedSnow673</b></sub>
+      </a><br />
+      <sub>On-device speech-to-text, Wani design, speed</sub>
+    </td>
+  </tr>
+</table>
+
+See the full list on the [contributors page](https://github.com/Rohit-3D2Y/trywani/graphs/contributors).
+
+**Built on the work of:** [Moonshine](https://github.com/moonshine-ai/moonshine) (on-device speech-to-text),
+[Vosk](https://alphacephei.com/vosk/) (offline wake word), [ONNX Runtime](https://onnxruntime.ai/),
+[OkHttp](https://square.github.io/okhttp/) and [JNA](https://github.com/java-native-access/jna).
+The cursor's idle motion follows [Joyride](https://github.com/fundotinc/joyride) by fun.inc, and the
+safety rules borrow ideas from Opensky and Freefall. Details are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+<div align="center">
+<sub>Made with care by the Wani contributors · <a href="LICENSE">MIT</a></sub>
+</div>
