@@ -1,0 +1,5 @@
+title: TikTok
+names: tiktok, tik tok
+packages: com.zhiliaoapp.musically, com.ss.android.ugc.trill
+- Search: magnifier at the top right of the For You feed.
+- The feed is a full-screen video; most buttons (like, comment, share) are icons on the right edge, often missing from the element list: use "look" and "point".

@@ -16,11 +16,32 @@ Voice + screen agent for Android: say what you want, Wani reads the screen and t
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
 scripts/fetch-models.sh      # offline wake-word model (Vosk, 68 MB)
 scripts/fetch-moonshine.sh   # on-device speech-to-text model (Moonshine Tiny Streaming, 45 MB)
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleDebug        # or: ./gradlew installDebug (picks the phone's ABI)
+adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk   # or app-universal-debug.apk
 # enable the service (emulator / dev only; on a phone use Settings > Accessibility > Wani)
 adb shell settings put secure enabled_accessibility_services ai.updraft.app/ai.updraft.app.service.UpdraftService
 ```
+
+APK size: there is one APK per ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`) plus a universal one,
+each with its own versionCode. The speech models are bundled when the fetch scripts have been run
+(instant voice on first start). `./gradlew assembleDebug -Pupdraft.bundleModels=false` leaves them
+out (~31 MB instead of ~113 MB for arm64): the app then downloads them on first run
+(`voice/ModelStore.kt`, ~86 MB, SHA-256 checked, resumes after failures). Voice is off until they
+are in; typed commands work meanwhile. `adb logcat -s Wani | grep model` shows progress.
+
+| debug APK              | models bundled | without models |
+|------------------------|---------------:|---------------:|
+| arm64-v8a              |         113 MB |          31 MB |
+| armeabi-v7a            |         108 MB |          26 MB |
+| x86_64                 |         115 MB |          33 MB |
+| universal              |         163 MB |          81 MB |
+| (before: one APK)      |         173 MB |              — |
+
+Privacy: in banking, payment, password-manager, authenticator and health apps (`agent/Sensitive.kt`)
+the agent still sees the layout and button names, but numbers, amounts, emails and text-field
+contents are masked, and no screenshots are taken. Every task is logged (goal, outcome, actions;
+no screen content) to `files/activity.jsonl`; `adb shell am broadcast -a ai.updraft.LOG -p ai.updraft.app`
+writes the last 20 to `files/last_result.txt`.
 
 Drive it from the PC (debug builds only):
 

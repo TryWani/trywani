@@ -1,0 +1,5 @@
+title: YouTube Music
+names: youtube music, yt music
+packages: com.google.android.apps.youtube.music
+- Search: magnifier at the top right; results are split into Songs, Videos, Albums, Artists; tap a song row to play.
+- Dismiss Premium offers with "No thanks"/close.

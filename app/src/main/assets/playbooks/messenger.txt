@@ -1,0 +1,6 @@
+title: Messenger
+names: messenger, facebook messenger, fb messenger
+packages: com.facebook.orca
+- Chats screen: search bar at the top; tap the person, type in the "Message" box ("Aa"), then the send arrow.
+- New message: pencil/compose icon at the top right.
+- Dismiss "Turn on notifications"/contact sync prompts with "Not now".

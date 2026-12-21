@@ -1,0 +1,6 @@
+title: Flipkart
+names: flipkart
+packages: com.flipkart.android
+- Search bar at the top of the home screen; tap a product to open it.
+- Product page: "Add to cart" at the bottom (not "Buy now" unless asked); cart is in the bottom bar.
+- Login or language prompts may show at first launch; buying needs the user's OK.

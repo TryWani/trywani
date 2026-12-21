@@ -2,7 +2,9 @@ package ai.updraft.app.agent
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
@@ -54,6 +56,7 @@ class Executor(
                 is Action.Swipe -> swipe(action)
                 is Action.Global -> global(action.name)
                 is Action.Open -> open(action.app)
+                is Action.Link -> link(action.uri, action.pkg)
                 is Action.Wait -> { Thread.sleep(action.ms); ActionResult.ok("waited ${action.ms}ms") }
                 Action.ListApps -> ActionResult.ok(launchableApps().joinToString("\n") { "${it.first} (${it.second})" })
             }
@@ -343,6 +346,49 @@ class Executor(
         return ActionResult.ok("asked ${match.first} to open (still loading)")
     }
 
+    /**
+     * Opens a deep link. Messages and emails only open prefilled (the model still has to tap
+     * Send, behind the safety gate), and tel: only dials, so nothing is sent or called silently.
+     */
+    private fun link(uri: String, pkg: String?): ActionResult {
+        checkNotStopped()
+        val u = Uri.parse(uri)
+        val scheme = u.scheme?.lowercase() ?: return ActionResult.fail("link needs a full uri, like geo:0,0?q=cafe or https://...")
+        // intent: uris can name any component, including ones that act without showing anything.
+        if (scheme in setOf("intent", "javascript", "file", "content")) return ActionResult.fail("$scheme: links are not allowed")
+        val intent = when (scheme) {
+            "tel" -> Intent(Intent.ACTION_DIAL, u)
+            "smsto", "sms", "mailto" -> Intent(Intent.ACTION_SENDTO, u).apply {
+                // "smsto:123?body=hi": most SMS apps only read the body from the extra.
+                if (scheme != "mailto") u.encodedQuery?.let { q ->
+                    Regex("""(?:^|&)body=([^&]*)""").find(q)?.let { putExtra("sms_body", Uri.decode(it.groupValues[1])) }
+                }
+            }
+            else -> Intent(Intent.ACTION_VIEW, u)
+        }
+        if (pkg != null) intent.setPackage(pkg)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val before = frontPackage()
+        try {
+            service.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            return ActionResult.fail(if (pkg != null) "$pkg can't open $uri (not installed?)" else "no app on this phone opens $uri")
+        }
+        // Wait (up to 3s) for the new screen, so the next read shows it.
+        val deadline = System.currentTimeMillis() + 3000
+        while (System.currentTimeMillis() < deadline) {
+            if (stopped.get()) return ActionResult.fail("stopped by user")
+            val now = frontPackage()
+            if (now != null && now != before && (pkg == null || now == pkg)) return ActionResult.ok("opened $uri in $now")
+            Thread.sleep(50)
+        }
+        return ActionResult.ok("asked to open $uri (still loading)")
+    }
+
+    private fun frontPackage(): String? = service.windows
+        .firstOrNull { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }
+        ?.root?.packageName?.toString()
+
     /** Launcher labels of installed apps ("YouTube", "Chrome"...). */
     fun appNames(): List<String> = launchableApps().map { it.first }
 
@@ -401,6 +447,8 @@ class Executor(
 
     private companion object {
         /** Head start for the cursor before we act; the glide itself finishes in parallel. */
-        const val HIGHLIGHT_LEAD_MS = 50L
+        /** The touch goes out ~halfway through the cursor's glide (it's ~90% there by then): taps
+         *  never wait for an animation, yet the cursor doesn't visibly trail them. */
+        const val HIGHLIGHT_LEAD_MS = 80L
     }
 }

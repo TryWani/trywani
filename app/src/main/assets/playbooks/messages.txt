@@ -1,0 +1,8 @@
+title: Messages
+names: messages, google messages
+words: sms, text message
+packages: com.google.android.apps.messaging, com.samsung.android.messaging
+- Search: magnifier at the top; open the conversation.
+- New: "Start chat" (Google) or the compose button (Samsung) at the bottom right; type the name/number in "To", pick the contact.
+- Type in the "Text message"/"Enter message" box, then the send arrow.
+- Deep link: sms:<number>?body=<text> opens a prefilled message (still needs Send).

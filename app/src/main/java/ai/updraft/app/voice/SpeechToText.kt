@@ -45,6 +45,17 @@ class SpeechToText(private val context: Context) {
     /** Bumped by [begin] and [cancel]; work queued for an older session is dropped. */
     private val session = AtomicInteger(0)
 
+    /**
+     * Voice activity from Moonshine's built-in Silero VAD, refreshed on every live pass: true once
+     * the current line is complete (the speaker paused) and no new line has started. The mic loop
+     * uses it to end a command sooner and to ignore steady background noise.
+     */
+    @Volatile var speechPaused = false
+        private set
+    /** Live passes since [begin], so callers know the VAD state is fresh. */
+    @Volatile var livePasses = 0
+        private set
+
     @Volatile var ready = false
         private set
     @Volatile var loadError: String? = null
@@ -54,7 +65,13 @@ class SpeechToText(private val context: Context) {
     fun load(): Future<*> = worker.submit {
         try {
             val started = SystemClock.elapsedRealtime()
-            val dir = unpackModel()
+            val dir = unpackModel() ?: run {
+                // First run without bundled models: commands go to the cloud until it's here.
+                loadError = "model still downloading"
+                Log.i(TAG, "moonshine: model not downloaded yet; on-device speech starts when it is")
+                ModelStore.whenReady(context, ModelStore.MOONSHINE) { load() }
+                return@submit
+            }
             JNI.ensureLibraryLoaded()
             val options = arrayOf<Any>(
                 // We decide when to run passes ourselves (see feed); don't let the engine hold them back.
@@ -69,6 +86,7 @@ class SpeechToText(private val context: Context) {
             val warm = SystemClock.elapsedRealtime()
             transcribeNow(FloatArray(RATE) { i -> (kotlin.math.sin(i * 0.05) * 0.05).toFloat() })
             ready = true
+            loadError = null
             Log.i(TAG, "moonshine ready: loaded in ${loadedMs}ms, warm-up ${SystemClock.elapsedRealtime() - warm}ms")
         } catch (e: Throwable) {
             loadError = e.message ?: e.javaClass.simpleName
@@ -100,6 +118,8 @@ class SpeechToText(private val context: Context) {
             lastPassMs = 0
             lastText = ""
             passes = 0
+            speechPaused = false
+            livePasses = 0
             onPartial = partial
         }
     }
@@ -122,9 +142,13 @@ class SpeechToText(private val context: Context) {
             if (behind > 0 || pendingSamples < due) return@execute
             pendingSamples = 0
             val t0 = SystemClock.elapsedRealtime()
-            val text = textOf(JNI.moonshineTranscribeStream(handle, stream, 0))
+            val transcript = JNI.moonshineTranscribeStream(handle, stream, 0)
+            val text = textOf(transcript)
             lastPassMs = SystemClock.elapsedRealtime() - t0
             passes++
+            val last = transcript?.lines?.lastOrNull()
+            speechPaused = last != null && last.isComplete
+            livePasses = passes
             if (text.isNotEmpty() && text != lastText) { lastText = text; onPartial(text) }
         }
     }
@@ -151,6 +175,28 @@ class SpeechToText(private val context: Context) {
     /** Blocking variant of [finish] for the mic thread: never waits forever on the model. */
     fun finishText(timeoutMs: Long = 3000): String =
         runCatching { finish().get(timeoutMs, TimeUnit.MILLISECONDS) }.getOrElse { Log.w(TAG, "moonshine final timed out"); "" }
+
+    /**
+     * Second-stage wake check: transcribes the ~1.5 s before the wake listener fired and looks for
+     * something that sounds like "Wani". The first stage (a tiny grammar) is fast but also says
+     * "hey wah knee" for random speech; this rejects that in ~50-150 ms, before we chime.
+     * Returns true when unsure (model not ready, timeout): a missed wake is worse than a rare false one.
+     */
+    fun verifyWake(pcm: ShortArray): Future<Boolean> {
+        val samples = FloatArray(pcm.size) { pcm[it] / 32768f }
+        return worker.submit<Boolean> {
+            if (handle < 0) return@submit true
+            val t0 = SystemClock.elapsedRealtime()
+            val heard = transcribeNow(samples)
+            // Nothing intelligible in 1.5 s of quiet audio isn't a wake word: it's background
+            // murmur (seen in testing: two false wakes, both heard as ""). Loud but unclear may
+            // be an accent the tiny model can't spell, so that still passes.
+            val peak = pcm.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+            val ok = if (heard.isBlank()) peak >= LOUD_UNCLEAR_WAKE else soundsLikeWake(heard)
+            Log.i(TAG, "wake check ${if (ok) "passed" else "REJECTED"} in ${SystemClock.elapsedRealtime() - t0}ms: \"$heard\"")
+            ok
+        }
+    }
 
     /** Drops the current utterance. */
     fun cancel() {
@@ -212,19 +258,8 @@ class SpeechToText(private val context: Context) {
     private fun textOf(t: Transcript?): String =
         t?.lines.orEmpty().mapNotNull { it.text?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" ")
 
-    /** ONNX Runtime wants real files, so the model ships in assets and is copied out once per version. */
-    private fun unpackModel(): File {
-        val dir = File(context.noBackupFilesDir, ASSET_DIR)
-        val stamp = File(dir, ".version")
-        if (stamp.exists() && stamp.readText() == MODEL_VERSION) return dir
-        dir.deleteRecursively()
-        dir.mkdirs()
-        for (name in context.assets.list(ASSET_DIR).orEmpty()) {
-            context.assets.open("$ASSET_DIR/$name").use { input -> File(dir, name).outputStream().use { input.copyTo(it, 1 shl 16) } }
-        }
-        stamp.writeText(MODEL_VERSION)
-        return dir
-    }
+    /** ONNX Runtime wants real files: the model dir from the APK or the first-run download, or null if not here yet. */
+    private fun unpackModel(): File? = ModelStore.dir(context, ModelStore.MOONSHINE)
 
     companion object {
         private const val TAG = "Updraft"
@@ -237,8 +272,31 @@ class SpeechToText(private val context: Context) {
 
         private val WAKE_PREFIX = Regex("""^\s*(?:(?:hey|hi|okay|ok)[,\s]+)?(?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni|wah?\s+knee|won\s+knee)\b[\s,.!?:;-]*""", RegexOption.IGNORE_CASE)
 
-        /** A lone leading fragment ("8.", "Aft,") before the real command: the tail end of "…draft". */
+        /** A lone leading fragment ("8.", "Nee,") before the real command: the tail end of the wake word. */
         private val STRAY_LEAD = Regex("""^\s*[\w']{1,8}[.,!?]\s+(?=\S+\s+\S)""")
+
+        /** Loose on purpose: accents vary, and the tiny model spells the name many ways. */
+        /** Peak level above which an unclear wake clip still counts (someone spoke up at the phone). */
+        private const val LOUD_UNCLEAR_WAKE = 6000
+
+        /** Ways the tiny model spells "Wani": Wani, Wanee, Wanny, Vani, Vaani, Wah knee, Juani, Johnny… */
+        private val WAKE_SOUNDS = Regex(
+            """\b(?:w|v|wh|j|y)u?a+h?\s*-?\s*n+(?:i|ee|ie|y|ey|e)\b|\b(?:wah|wan|won|wa|va)\s+(?:knee|ni|nee)\b|\bwan(?:i|ee|ie|ny)|\bjohnn?y\b|\bwonn?(?:y|ie)\b|\bbonn?(?:y|ie)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /**
+         * Did a short clip sound like the wake word? Lenient on purpose: accents vary and the tiny
+         * model spells the name many ways ("Hey, uptra."). Empty = unsure, so yes.
+         */
+        fun soundsLikeWake(text: String): Boolean {
+            val t = text.trim()
+            if (t.isEmpty()) return true
+            if (WAKE_SOUNDS.containsMatchIn(t)) return true
+            // A few unclear words around a greeting ("Hey, after."): could be an accent; let it through.
+            val words = t.split(Regex("""\s+""")).count { it.any(Char::isLetter) }
+            return words <= 4 && Regex("""\b(hey|hi|hay|ok|okay)\b""", RegexOption.IGNORE_CASE).containsMatchIn(t)
+        }
 
         /** The wake word is often still being said when the command starts recording. */
         fun withoutWakeWord(text: String): String = text.replace(WAKE_PREFIX, "").replace(STRAY_LEAD, "").trim()

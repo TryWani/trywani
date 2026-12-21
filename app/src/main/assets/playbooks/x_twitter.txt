@@ -1,0 +1,6 @@
+title: X (Twitter)
+names: twitter, tweet, on x, x app
+packages: com.twitter.android
+- Search: magnifier in the bottom bar, then the search box at the top.
+- New post: the + / feather button at the bottom right; type, then "Post". Never post without the user's OK.
+- Dismiss premium/notification prompts with "Not now"/close.

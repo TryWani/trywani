@@ -1,0 +1,6 @@
+title: Zomato
+names: zomato
+packages: com.application.zomato
+- Search bar at the top ("Restaurant name or a dish..."); open the restaurant, "ADD" on the item, choose any customisation, then "View cart".
+- Payment/"Place order" costs money: stop and confirm with the user.
+- Dismiss promo popups with the close (X) icon.

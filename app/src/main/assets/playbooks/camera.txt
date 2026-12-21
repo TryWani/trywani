@@ -1,0 +1,6 @@
+title: Camera
+names: camera
+words: take a photo, take a picture, selfie, record a video
+packages: com.google.android.GoogleCamera, com.sec.android.app.camera, com.android.camera
+- The shutter is a large round button at the bottom centre, often not labelled: use "look" and "point" if it isn't in the list.
+- Modes (Photo, Video, Portrait) are a row above the shutter; the flip-camera button is next to the shutter.

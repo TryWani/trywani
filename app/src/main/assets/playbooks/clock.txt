@@ -1,0 +1,7 @@
+title: Clock
+names: clock
+words: alarm, alarms, timer, stopwatch, bedtime, wake me
+packages: com.google.android.deskclock, com.sec.android.app.clockpackage, com.android.deskclock
+- Tabs at the bottom: Alarm, Clock/World clock, Timer, Stopwatch (Samsung adds more).
+- New alarm: the + button; set the time in the picker (switch to keyboard input if offered), then "OK"/"Save".
+- Existing alarms have an on/off switch; don't toggle the wrong one - match the time exactly.

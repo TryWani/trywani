@@ -1,0 +1,8 @@
+title: Gmail
+names: gmail
+words: email, e mail, mail
+packages: com.google.android.gm
+- Search: "Search in mail" bar at the top.
+- Compose: "Compose" button at the bottom right. Fill "To" (pick the suggested contact), "Subject", then the body ("Compose email"); send is the arrow icon at the top right.
+- Popups (smart features, meet tab, rating) can be dismissed with "Not now"/"Got it"/close.
+- Deep link: mailto:<address>?subject=<s>&body=<b> opens a prefilled draft.

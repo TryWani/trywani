@@ -217,7 +217,7 @@ class Shortcuts(context: Context) {
         private val CLOSE = Regex("""^(close|skip|not now|maybe later|later|dismiss|no thanks|got it|ok|okay|×|✕|x)$""", RegexOption.IGNORE_CASE)
         private val CLOSE_ID = Regex("""^(close|dismiss|cross|skip)|_(close|dismiss|cross)(_|$)""", RegexOption.IGNORE_CASE)
 
-        private val VOICE = Regex("""voice|microphone|mic|_mic|mic_""", RegexOption.IGNORE_CASE)
+        private val VOICE = Regex("""voice|microphone|\bmic\b|_mic|mic_""", RegexOption.IGNORE_CASE)
         private val DISMISS = Regex("""^(deny|don.?t allow|not now|cancel|no thanks|while using the app|only this time)$""", RegexOption.IGNORE_CASE)
 
         /** A mic button on its own - not a search bar whose combined label mentions voice. */

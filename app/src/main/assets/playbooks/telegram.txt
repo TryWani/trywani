@@ -1,0 +1,6 @@
+title: Telegram
+names: telegram
+packages: org.telegram.messenger, org.telegram.messenger.web
+- Search: magnifier icon at the top of the chat list; tap the matching chat.
+- In a chat: type in the "Message" box, then tap the send arrow that replaces the mic.
+- New message: pencil button at the bottom right.

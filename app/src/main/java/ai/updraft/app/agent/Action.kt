@@ -18,6 +18,8 @@ sealed interface Action {
     data class Swipe(val x1: Int, val y1: Int, val x2: Int, val y2: Int, val ms: Long = 300) : Action
     data class Global(val name: String) : Action
     data class Open(val app: String) : Action
+    /** Opens a deep link ("smsto:", "geo:", "https://wa.me/..."), in [pkg] if given. */
+    data class Link(val uri: String, val pkg: String?) : Action
     data class Wait(val ms: Long) : Action
     data object ListApps : Action
 
@@ -76,6 +78,12 @@ sealed interface Action {
                 "open", "launch" -> {
                     require(rest.isNotEmpty()) { "open needs an app name" }
                     Open(rest)
+                }
+                "link" -> {
+                    // "link <uri> in <package>": a uri never contains spaces, so " in " splits cleanly.
+                    val m = Regex("""^(\S+)(?:\s+in\s+([\w.]+))?$""").matchEntire(rest)
+                        ?: throw IllegalArgumentException("use: link <uri> [in <package>]")
+                    Link(m.groupValues[1], m.groupValues[2].ifEmpty { null })
                 }
                 "wait" -> Wait(ints(1)[0].toLong().coerceIn(0, 10_000))
                 "apps" -> ListApps

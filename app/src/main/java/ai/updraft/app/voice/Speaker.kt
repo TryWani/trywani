@@ -37,7 +37,11 @@ class Speaker(context: Context) : TextToSpeech.OnInitListener {
         tts.speak(text.take(300), TextToSpeech.QUEUE_FLUSH, null, "updraft")
     }
 
-    fun silence() { if (ready) tts.stop() }
+    /** Stops talking. [dropCallback]: the `then` of [say] must not run (something else takes over). */
+    fun silence(dropCallback: Boolean = false) {
+        if (dropCallback) onFinished = null
+        if (ready) tts.stop()
+    }
 
     fun shutdown() = tts.shutdown()
 }

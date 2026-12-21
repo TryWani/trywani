@@ -1,6 +1,10 @@
 package ai.updraft.app.agent
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.util.Log
+import ai.updraft.app.llm.GeminiClient
 import ai.updraft.app.llm.ModelClient
 import ai.updraft.app.llm.ModelException
 import org.json.JSONObject
@@ -30,6 +34,9 @@ data class TaskResult(val ok: Boolean, val message: String, val steps: Int)
 /**
  * The see → think → act loop. One model call per step: it gets the goal, what has been
  * done so far and the current screen, and answers with 1-4 actions to run in order.
+ *
+ * The fast model does the steps. A strong model ([strong]) writes a short plan at the start
+ * (see [Planner]) and takes over single steps when the task is in trouble (see [Escalation]).
  */
 class Agent(
     private val model: ModelClient,
@@ -38,6 +45,10 @@ class Agent(
     private val maxSteps: Int = 25,
     /** Receives every prompt and reply, for debugging (debug builds write it to files/trace.txt). */
     private val trace: ((String) -> Unit)? = null,
+    /** Plans tasks and rescues stuck steps; null = fast model only. Comes from the Gemini settings. */
+    private val strong: ModelClient? = (model as? GeminiClient)?.strong(),
+    /** App notes; the host is the accessibility service, whose assets hold them. */
+    private val playbooks: Playbooks? = (host as? Context)?.let { Playbooks.load(it) },
 ) {
     /**
      * [spoken]: the goal as recorded speech. Then the first model call hears it and plans in
@@ -46,9 +57,14 @@ class Agent(
     fun run(goalText: String, spoken: ByteArray? = null): TaskResult {
         val started = System.currentTimeMillis()
         spent.clear()
+        spent["plan"] = 0
+        spent["escalate"] = 0
+        usedDeepLink = false
         try {
             return runLoop(goalText, spoken)
         } finally {
+            // A deep link isn't an action a shortcut can replay: don't learn a half recipe.
+            if (usedDeepLink) recorded.clear()
             // Where the time went, to keep speed work honest.
             val total = System.currentTimeMillis() - started
             val known = spent.values.sum()
@@ -57,6 +73,11 @@ class Agent(
     }
 
     private val spent = LinkedHashMap<String, Long>()
+    private var usedDeepLink = false
+
+    /** The goal as finally understood (for a spoken goal: what the model heard). */
+    var goal: String = ""
+        private set
 
     /** Every action that worked and visibly did something, in order: the shortcut to learn. */
     val recorded = ArrayList<Shortcuts.Step>()
@@ -67,9 +88,11 @@ class Agent(
     }
 
     private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
-        var goal = goalText
+        goal = goalText
         var audio = spoken
         val history = ArrayList<String>()
+        /** Risky actions (send, pay, order) the user already allowed in this task. */
+        val confirmedRisky = HashSet<String>()
         var failuresInARow = 0
         val seen = HashMap<String, Int>()
         var lastActionAt: Long? = null
@@ -78,33 +101,93 @@ class Agent(
         var lastHadNoEffect = false
         var rejectedDones = 0
         var previousScreen: String? = null
+        // Planner and escalation state.
+        val planner = strong?.let { Planner(it, trace) }
+        // Typed goal: plan in parallel with the first screen read. Spoken goal: once step 1 heard it.
+        var pending: Planner.Pending? = if (spoken == null) planner?.start(goal, null, playbooks?.forPrompt(goal, null)) else null
+        var plan: Planner.Plan? = null
+        val screens = ArrayList<String>()
+        var noEffectInARow = 0
+        var justRejected = false
+        var modelLooked = false
+        var escalations = 0
 
+        val startedAt = host.now()
         for (step in 1..maxSteps) {
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
-            val before: String = screen ?: timed("settle") { settleAfter(lastActionAt, null) }
+            // A task that runs this long is lost, not slow: stop rather than wander on someone's phone.
+            if (host.now() - startedAt > MAX_TASK_MS) return TaskResult(false, "This is taking too long, so I stopped.", step - 1)
+            var before: String = screen ?: timed("settle") { settleAfter(lastActionAt, null) }
 
-            // Vision fallback: attach a screenshot only when the element list isn't enough.
-            val why = lookReason(lookRequested, lastHadNoEffect, failuresInARow)
+            // The plan: step 1 gives it a moment (it started alongside the screen read), later
+            // steps take it once it has arrived. Never blocks for long, never fails the task.
+            pending?.let { p ->
+                plan = if (step == 1) timed("plan") { p.await(PLAN_WAIT_MS - (System.currentTimeMillis() - p.startedAt)) } else p.ready()
+                if (plan != null) Log.i(TAG, "plan attached at step $step")
+                if (p.done) pending = null
+            }
+            // A deep link from the plan skips the menus ("Battery" opens directly), but only
+            // before anything else was done on screen.
+            val link = plan?.deepLink
+            if (step == 1 && link != null && audio == null && openDeepLink(link)) {
+                usedDeepLink = true
+                lastActionAt = host.now()
+                val after = timed("settle") { settleAfter(lastActionAt, before) }
+                history += "0. opened ${Planner.SETTINGS_LINKS[link] ?: link} directly (deep link from the plan) → " +
+                    if (after != before) "screen changed" else "screen did NOT change"
+                before = after
+            }
+
+            // In trouble? Then the strong model takes this one step.
+            val trouble = Escalation.reason(Escalation.Signals(
+                lastFailed = failuresInARow > 0,
+                noEffectInARow = noEffectInARow,
+                doneRejected = justRejected,
+                screenSeenBefore = Escalation.cameBack(before, screens),
+                modelAskedToLook = modelLooked,
+            ))
+            screens += before
+            justRejected = false
+            modelLooked = false
+            // Capped: if even the strong model can't fix it in a few tries, more won't help.
+            val rescuer = strong?.takeIf { trouble != null && escalations < MAX_ESCALATIONS }
+            if (rescuer != null) {
+                escalations++
+                Log.i(TAG, "escalate step $step: $trouble -> ${rescuer.name} (#$escalations)")
+            }
+
+            // Vision fallback: attach a screenshot only when the element list isn't enough
+            // (and always for a rescue step: the strong model gets everything there is).
+            val why = lookReason(lookRequested, lastHadNoEffect, failuresInARow) ?: if (rescuer != null) "escalation" else null
             val image = why?.let { timed("screenshot") { host.screenshot() } }
             if (why != null) Log.i(TAG, "look: $why (${image?.size ?: 0} bytes)")
             lookRequested = false
 
             host.status("Thinking… (step $step)")
             val started = System.currentTimeMillis()
+            val notes = playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage)
             val reply = try {
-                timed("model") { callModel(goal, history, before, image, audio) }
+                if (rescuer != null) timed("escalate") { callModel(goal, history, before, image, audio, notes, plan, trouble, rescuer) }
+                else timed("model") { callModel(goal, history, before, image, audio, notes, plan) }
             } catch (e: ModelException) {
                 return TaskResult(false, e.message ?: "Model error", step - 1)
             }
-            Log.i(TAG, "step $step (${System.currentTimeMillis() - started}ms): $reply")
+            Log.i(TAG, "step $step (${System.currentTimeMillis() - started}ms${if (rescuer != null) ", strong" else ""}): $reply")
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
 
             val json = parseJson(reply)
+            val heardNow = audio != null
             if (audio != null) {
                 audio = null
                 val heard = json?.optString("heard").orEmpty().trim()
                 Log.i(TAG, "heard (in step 1): \"$heard\"")
-                if (heard.isEmpty()) return TaskResult(false, "I didn't catch that.", 0)
+                if (heard.isEmpty()) return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                // Said near the phone but not to it (a plan, a chat, the TV): do nothing. Acting on
+                // "we should send the draft to the team" once started composing an email.
+                if (json?.optBoolean("for_me", true) == false) {
+                    Log.i(TAG, "not a request to Wani: \"$heard\"")
+                    return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                }
                 goal = heard
                 host.heard(heard)
             }
@@ -131,11 +214,14 @@ class Agent(
                     if (++rejectedDones >= 2) return TaskResult(false, "I couldn't confirm it worked: $missing", step)
                     history += "$step. done (“${claim.take(60)}”) → REJECTED by check: $missing"
                     lookRequested = true
+                    justRejected = true
                     continue
                 }
                 "fail" -> return TaskResult(false, rest.ifEmpty { say.ifEmpty { "Couldn't do it." } }, step)
                 "ask" -> return TaskResult(false, rest.ifEmpty { say }, step)
             }
+            // A spoken goal is only known now; plan the rest of the task from here.
+            if (heardNow && planner != null) pending = planner.start(goal, before, playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage))
 
             // Same plan on the same screen three times = stuck.
             val key = lines.joinToString("|") + "\n" + before.hashCode()
@@ -158,12 +244,19 @@ class Agent(
                 if (action is Action.Read) continue
                 if (action is Action.Look) {
                     lookRequested = true
+                    modelLooked = true
                     history += "$step. look → you will get a screenshot"
                     continue
                 }
                 val target = targetElement(action)
                 val label = target?.label
                 SafetyGate.reasonToConfirm(action, target, risky && i == lines.lastIndex)?.let { question ->
+                    // Never do the same risky thing twice in one task. If "Send" seemed not to work,
+                    // tapping it again could send it twice (seen: 12 Send taps on one SMS).
+                    val what = (label ?: line).lowercase()
+                    if (!confirmedRisky.add(what)) {
+                        return TaskResult(false, "I already tapped “${label ?: line}” once and can't tell if it worked, so I stopped to avoid doing it twice. Please check the screen.", step)
+                    }
                     host.status("Waiting for your OK")
                     if (!host.confirm(question + whereNow())) return TaskResult(false, "Cancelled: you didn't allow “${label ?: line}”.", step)
                 }
@@ -192,6 +285,7 @@ class Agent(
             screen = timed("settle") { settleAfter(lastActionAt, before) }
             val onlyLooked = lines.all { it.trim().lowercase() in setOf("look", "screenshot") }
             lastHadNoEffect = !onlyLooked && screen == before
+            noEffectInARow = if (lastHadNoEffect) noEffectInARow + 1 else 0
             // Nothing happened on screen: not worth repeating next time.
             if (lastHadNoEffect) while (recorded.size > batchStart) recorded.removeAt(recorded.lastIndex)
             if (history.isNotEmpty() && !batchFailed && !history.last().contains("FAILED") && !onlyLooked) {
@@ -224,6 +318,7 @@ class Agent(
         val start = host.now()
         var prev = executor.run(Action.Read).message
         var reads = 1
+        var sameReads = 0
         var why = "timeout"
         // The screen went quiet and visibly changed: one read is enough (reads cost 0.2-1.5s).
         val first = executor.snapshot
@@ -239,9 +334,13 @@ class Agent(
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot
-            val blank = snap == null || snap.foregroundPackage == null || snap.elements.size < 2
+            // Unknown foreground (e.g. Wani's own screen) is not "blank": a screen that reads the
+            // same three times running is settled, whatever it is. Treating it as blank used to
+            // burn the full 2 s timeout on every step.
+            val blank = snap == null || snap.elements.size < 2
+            if (cur == prev) sameReads++ else sameReads = 0
             // Near-identical counts as stable: carousels and timers tick forever on many screens.
-            val stable = !blank && (cur == prev || nearlySame(prev, cur))
+            val stable = (!blank && (cur == prev || nearlySame(prev, cur))) || sameReads >= 2
             val changedOrWaitedEnough = cur != before || host.now() - start > 900
             if (stable && changedOrWaitedEnough) { why = "stable"; prev = cur; break }
             if (!stable && reads == 6) Log.i(TAG, "settle: unstable diff ${firstDiff(prev, cur)}")
@@ -309,7 +408,14 @@ class Agent(
         return if (clean.size > 1) clean.filterIndexed { i, l -> i == 0 || l.substringBefore(' ').lowercase() !in terminal } else clean
     }
 
-    private fun callModel(goal: String, history: List<String>, screen: String, image: ByteArray?, audio: ByteArray? = null): String {
+    /**
+     * [rescue]: why this step went to the strong model ([client]); it then sees the whole
+     * history, not just the recent part, to work out where things went wrong.
+     */
+    private fun callModel(
+        goal: String, history: List<String>, screen: String, image: ByteArray?, audio: ByteArray? = null,
+        notes: String? = null, plan: Planner.Plan? = null, rescue: String? = null, client: ModelClient = model,
+    ): String {
         val user = buildString {
             if (audio != null) {
                 append("GOAL: spoken by the user in the attached AUDIO. First write exactly what they said in \"heard\".\n")
@@ -318,8 +424,14 @@ class Agent(
             } else {
                 append("GOAL: ").append(goal).append("\n\n")
             }
+            if (notes != null) append("APP NOTES:\n").append(notes).append("\n\n")
+            if (plan != null) append("PLAN (from a stronger model; follow it unless the screen says otherwise):\n").append(plan.toPrompt()).append('\n')
             append("DONE SO FAR:\n")
-            if (history.isEmpty()) append("(nothing yet)\n") else history.takeLast(12).forEach { append(it).append('\n') }
+            if (history.isEmpty()) append("(nothing yet)\n") else history.takeLast(if (rescue != null) 40 else 12).forEach { append(it).append('\n') }
+            if (rescue != null) {
+                append("\nTHE TASK IS IN TROUBLE (").append(rescue).append("). Work out from DONE SO FAR what went wrong ")
+                append("(a look-alike item, a wrong screen, a popup) and take a different, direct route; go back if a wrong screen opened.\n")
+            }
             append("\nSCREEN NOW:\n").append(screen)
             if (image != null) {
                 append("\nA SCREENSHOT of the screen is attached. Use it to find things missing from the list; ")
@@ -330,7 +442,7 @@ class Agent(
         var attempt = 0
         while (true) {
             try {
-                return model.complete(SYSTEM_PROMPT, user, image, audio).also { trace?.invoke("----- REPLY\n$it") }
+                return client.complete(SYSTEM_PROMPT, user, image, audio).also { trace?.invoke("----- REPLY\n$it") }
             } catch (e: ModelException) {
                 if (!e.retryable || ++attempt > 4 || executor.stopped.get()) throw e
                 val wait = (e.retryAfterMs ?: (1000L * attempt)).coerceAtMost(30_000)
@@ -342,6 +454,21 @@ class Agent(
     }
 
     private fun targetLabel(action: Action): String? = targetElement(action)?.label
+
+    /** Opens a deep link the planner gave ([Planner.safeDeepLink] already vetted it). */
+    private fun openDeepLink(link: String): Boolean {
+        val context = host as? Context ?: return false
+        val intent = if (link in Planner.SETTINGS_LINKS) Intent(link) else Intent(Intent.ACTION_VIEW, Uri.parse(link))
+        return try {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            Log.i(TAG, "deep link: $link")
+            true
+        } catch (e: Exception) {
+            // Not on this phone (OEM settings differ): just do it the normal way.
+            Log.i(TAG, "deep link failed: $link (${e.javaClass.simpleName})")
+            false
+        }
+    }
 
     /**
      * The screen's title (chat name, contact, payee), so a confirmation says who it's for:
@@ -417,6 +544,15 @@ class Agent(
             - If the GOAL is not a phone task (greeting, chit-chat, general knowledge), complete = true.
         """.trimIndent()
 
+        /** Hard cap on one task's wall-clock time. */
+        const val MAX_TASK_MS = 180_000L
+
+        /** Longest step 1 waits for the plan, counted from when planning started. */
+        const val PLAN_WAIT_MS = 2_500L
+
+        /** Rescue steps per task. */
+        const val MAX_ESCALATIONS = 4
+
         val SYSTEM_PROMPT = """
             You are Wani, an assistant that operates an Android phone for the user.
             Each turn you see the GOAL, what you have DONE SO FAR, and the SCREEN NOW as a numbered list:
@@ -427,12 +563,19 @@ class Agent(
 
             Reply with ONE JSON object and nothing else:
               {"thought": "<one short sentence>", "actions": ["<command>", ...], "say": "<3-6 words for the user>", "risky": false}
+            Write "say" and any done/ask/fail text in the same language as the words of the GOAL itself
+            (English goal: English; Spanish goal: Spanish). Ignore the language of the apps on screen.
             "actions" holds 1 to 4 commands run in order. Chain commands only when you can already see
             every target on SCREEN NOW (e.g. ["type 2 hello", "tap 5"]). After anything that opens a new
             screen, stop the list - you'll see the new screen next turn. done/fail/ask must be alone.
             If the GOAL comes as AUDIO, add "heard": "<exactly what was said, in the speaker's language>"
             to your JSON and act on it. "Hey Wani" is just the wake word - leave it out of "heard".
             If there is no clear speech (or only the wake word), reply {"heard": "", "actions": ["fail"]}.
+            Also add "for_me": true only if it is a request or question addressed to you, the phone
+            assistant ("open…", "message…", "what's…", "can you…"). Statements, plans, chat with
+            someone else, TV or background talk ("we should send the report by Friday") are
+            "for_me": false - then reply {"heard": "...", "for_me": false, "actions": ["fail"]} and do nothing.
+            Write Hindi words in Roman letters.
             Never guess words that weren't said.
             Not every GOAL is a phone task: for greetings, chit-chat or questions you can answer
             yourself, reply ["done <your short answer>"] right away.
@@ -444,6 +587,7 @@ class Agent(
               look                             - get a screenshot next turn (when the list seems incomplete)
               point X Y                        - tap a spot, 0-1000 coordinates (for things not in the list)
               open <app name> | wait <ms>
+              link <uri> [in <package>]        - jump straight to a screen: smsto:<number>?body=<text>, mailto:<address>?subject=<s>&body=<b>, geo:0,0?q=<place>, https://wa.me/<intl number>?text=<text>, spotify:search:<q>, https://www.youtube.com/results?search_query=<q> (url-encode the text; messages still need Send tapped)
               done <short answer or summary>   - goal achieved (or the question is answered)
               fail <reason>                    - impossible or blocked
               ask <question>                   - you need information only the user has

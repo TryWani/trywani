@@ -1,0 +1,6 @@
+title: Amazon
+names: amazon
+packages: com.amazon.mShop.android.shopping, in.amazon.mShop.android.shopping
+- Search: "Search Amazon" bar at the top; tap a product title to open it. Sponsored results come first; match the product the user asked for.
+- Product page: scroll to "Add to cart" (not "Buy Now" unless asked). Cart icon in the bottom bar.
+- Buying costs money: never press "Place your order"/"Buy Now" without the user's OK.

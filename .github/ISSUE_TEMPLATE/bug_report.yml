@@ -1,0 +1,35 @@
+name: Bug report
+description: Something Updraft did wrong, or didn't do
+labels: [bug]
+body:
+  - type: textarea
+    id: said
+    attributes:
+      label: What did you say or type?
+      placeholder: "Hey Updraft, open WhatsApp and message Amit that I'll be late"
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: Phone and Android version
+      placeholder: Motorola Edge 50 Neo, Android 16
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Updraft version
+      description: Shown at the bottom of the Updraft app, or `adb shell dumpsys package ai.updraft.app | grep versionName`
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (optional)
+      description: "`adb logcat -d -s Updraft` right after it happens. Check it for anything private before pasting."
+      render: text

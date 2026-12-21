@@ -1,0 +1,5 @@
+title: Netflix
+names: netflix
+packages: com.netflix.mediaclient
+- First pick the profile ("Who's watching?") if asked; ask the user which profile if unclear.
+- Search: magnifier at the top right; tap the title, then "Play".

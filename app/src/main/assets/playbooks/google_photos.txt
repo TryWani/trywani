@@ -1,0 +1,7 @@
+title: Google Photos
+names: google photos, photos
+words: gallery, pictures
+packages: com.google.android.apps.photos
+- Search: "Search" in the bottom bar (finds people, places, things, dates).
+- Open a photo to share (Share), edit or delete. Deleting moves to Trash; confirm with the user first.
+- Dismiss backup/storage offers with "Not now".

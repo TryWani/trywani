@@ -1,0 +1,5 @@
+title: Waze
+names: waze
+packages: com.waze
+- Tap "Where to?" at the bottom to search; pick the matching result, then "Go"/"Go now" to navigate.
+- Deep link: https://waze.com/ul?q=<place>&navigate=yes

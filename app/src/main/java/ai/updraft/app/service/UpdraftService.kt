@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import ai.updraft.app.ActivityLog
 import ai.updraft.app.Prefs
 import ai.updraft.app.agent.Action
 import ai.updraft.app.agent.ActionResult
@@ -22,12 +23,16 @@ import ai.updraft.app.agent.Instant
 import ai.updraft.app.agent.Shortcuts
 import ai.updraft.app.agent.AgentHost
 import ai.updraft.app.agent.Executor
+import ai.updraft.app.agent.ScreenReader
 import ai.updraft.app.agent.TaskResult
 import ai.updraft.app.debug.DebugBridge
 import ai.updraft.app.voice.HandsFree
 import ai.updraft.app.voice.SpeechToText
 import ai.updraft.app.voice.Speaker
+import ai.updraft.app.voice.TranscriptCheck
 import ai.updraft.app.voice.VoiceRecorder
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -54,6 +59,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
     val shortcuts: Shortcuts by lazy { Shortcuts(this) }
     private lateinit var overlay: HighlightOverlay
     private lateinit var panel: ControlPanel
+    /** Live voice + status around the front camera. */
+    private lateinit var island: VoiceIsland
     private lateinit var worker: ExecutorService
     private val main = Handler(Looper.getMainLooper())
     private var debugBridge: DebugBridge? = null
@@ -67,11 +74,49 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private lateinit var speaker: Speaker
     private lateinit var handsFree: HandsFree
     private lateinit var stt: SpeechToText
+    /** The open Gemini Live conversation, if any (conversation mode). */
+    @Volatile private var live: LiveVoice? = null
+    /**
+     * A Live session already connected and set up, waiting for the next "Hey Wani". Opening one
+     * takes 2-6 s on a phone; kept warm, the conversation starts the instant the wake word is
+     * heard. No audio is sent until then. Main thread only.
+     */
+    @Volatile private var standby: LiveVoice? = null
+    private var standbyFailures = 0
+
+    private fun liveWanted(): Prefs? = Prefs(this).takeIf {
+        it.liveVoice && it.geminiKey.isNotEmpty() && !it.micMuted && ::handsFree.isInitialized && handsFree.isRunning
+    }
+
+    /** Keep one warm Live session ready (main thread). */
+    private fun warmLive(delayMs: Long = 0) {
+        main.postDelayed({
+            if (standby?.usable == true) return@postDelayed
+            val prefs = liveWanted() ?: return@postDelayed
+            standby = LiveVoice(prefs.geminiKey, liveHost) { dead, why ->
+                if (standby !== dead) return@LiveVoice
+                standby = null
+                // The server closes idle sessions after ~2 min ("client inactivity", 1008): that's
+                // normal, so reconnect right away. Real failures back off.
+                if (why == null || why.contains("inactivity", ignoreCase = true)) {
+                    warmLive(300)
+                } else {
+                    standbyFailures++
+                    Log.w(TAG, "live standby failed ($standbyFailures): $why")
+                    warmLive(if (standbyFailures < 3) 2_000 else 60_000)
+                }
+            }.also(LiveVoice::start)
+        }, delayMs)
+    }
+
+    /** What Live last said, for the island once it has finished speaking. */
+    @Volatile private var liveSaid = ""
     private val chime by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
     private val listening: Boolean get() = ::handsFree.isInitialized && handsFree.mode == HandsFree.Mode.COMMAND
 
     override fun onServiceConnected() {
         overlay = HighlightOverlay(this).also { it.attach() }
+        island = VoiceIsland(this).also { it.attach() }
         panel = ControlPanel(this, isActive = { taskActive.get() || listening }) { if (SystemClock.uptimeMillis() >= ignoreOwnUiTouchesUntil) stop("panel") }.also { it.attach() }
         speaker = Speaker(this)
         bubble = MicBubble(this, object : MicBubble.Listener {
@@ -79,11 +124,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 // Our own injected taps can land on the bubble while it is being hidden; a real
                 // user tap never happens inside that window.
                 if (SystemClock.uptimeMillis() < ignoreOwnUiTouchesUntil) { Log.i(TAG, "ignored bubble tap (own gesture)"); return }
-                when {
-                    taskActive.get() -> stop("bubble")
-                    listening -> { handsFree.waitForWakeWord(); bubble.setState(MicBubble.State.IDLE); panel.hide() }
-                    else -> startHandsFree(listenNow = true)
-                }
+                talkNow()
             }
         }).also { it.attach() }
         // On-device speech-to-text: load + warm up now, so the first command is already fast.
@@ -96,6 +137,45 @@ class UpdraftService : AccessibilityService(), AgentHost {
         instance = this
         Log.i(TAG, "service connected")
         startHandsFree(listenNow = false)
+    }
+
+    /** The mic is off by the user's choice: no wake word until they turn it back on. */
+    val micMuted: Boolean get() = Prefs(this).micMuted
+
+    /**
+     * Tap-to-talk from anywhere (bubble, Quick Settings tile, widget): stops a running task,
+     * cancels listening, or starts listening. Talking is an explicit "mic on", even when muted.
+     * Main thread.
+     */
+    fun talkNow() {
+        when {
+            taskActive.get() -> stop("tap")
+            listening -> { handsFree.waitForWakeWord(); bubble.setState(MicBubble.State.IDLE); island.hide() }
+            else -> {
+                if (micMuted) setMicMuted(false, listenNow = true) else startHandsFree(listenNow = true)
+            }
+        }
+    }
+
+    /** Mute: the mic closes completely (no wake word). Unmute: "Hey Wani" works again. */
+    fun setMicMuted(muted: Boolean, listenNow: Boolean = false) {
+        Prefs(this).micMuted = muted
+        Log.i(TAG, if (muted) "mic muted" else "mic unmuted")
+        if (muted) {
+            if (taskActive.get()) stop("mute")
+            // shutdown() joins the mic thread (up to 1.5 s): never on the main thread.
+            if (handsFree.isRunning) kotlin.concurrent.thread(name = "updraft-mute") { handsFree.shutdown() }
+            main.post {
+                standby?.abandon(); standby = null
+                bubble.setState(MicBubble.State.IDLE); island.finished("Mic off. Tap the bubble to talk.", ok = true)
+            }
+            // Stop the microphone foreground service, but keep a way back in the shade.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(muted = true))
+        } else {
+            startHandsFree(listenNow)
+        }
+        TalkTile.refresh(this)
     }
 
     /** Queue one command line; [onResult] is called on the worker thread. */
@@ -132,6 +212,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         busy.set(true)
         val started = SystemClock.elapsedRealtime()
         fun secs() = (SystemClock.elapsedRealtime() - started) / 1000.0
+        // For the activity log: how the task came in (instant/shortcut are decided below).
+        val asked = if (speak || spoken != null || live != null) "voice" else "typed"
         // Fast path: "open YouTube", "new tab", "torch on" need no model at all.
         var fast = if (spoken == null) FastPath.plan(goal) else null
         // Learned shortcut: done this kind of task before? Replay it with no model calls.
@@ -139,22 +221,22 @@ class UpdraftService : AccessibilityService(), AgentHost {
         var startApp: String? = (fast as? FastPath.Plan.OpenApp)?.app
         val known = if (spoken == null && fast?.rest != null || spoken == null && fast == null) shortcuts.match(goal) else null
         if (known != null) {
-            main.post { panel.show("I know this one…") }
+            main.post { island.working("I know this one…"); overlay.begin() }
             val r = Shortcuts.Replayer(executor, this).run(known)
             Log.i(TAG, "shortcut \"${known.shortcut.template}\": ${if (r.done) "done" else "stopped"} after ${r.steps.size}/${known.shortcut.steps.size} steps (${SystemClock.elapsedRealtime() - started}ms)")
             if (r.done) {
                 shortcuts.used(known)
                 busy.set(false)
-                return finishTask(TaskResult(true, known.message, r.steps.size), speak, secs())
+                return finishTask(TaskResult(true, known.message, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps))
             }
-            r.cancelled?.let { busy.set(false); return finishTask(TaskResult(false, it, r.steps.size), speak, secs()) }
+            r.cancelled?.let { busy.set(false); return finishTask(TaskResult(false, it, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps)) }
             // The screen looked different this time: the agent finishes from here and re-teaches it.
             replayed += r.steps
             startApp = known.shortcut.startApp
             fast = null
         }
         if (fast != null) {
-            main.post { panel.show("On it…") }
+            main.post { island.working("On it…") }
             val done = Instant(this, executor).run(fast, waitUntilShown = fast.rest != null)
             Log.i(TAG, "fast path $fast: ${done.message} (${SystemClock.elapsedRealtime() - started}ms)")
             if (done.ok && fast.rest == null) {
@@ -162,21 +244,21 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 val msg = done.message.removePrefix("opened ").let { m ->
                     if (fast is FastPath.Plan.OpenApp) "Opened ${m.removePrefix("asked ").substringBefore(" to open")}." else "$m."
                 }
-                return finishTask(TaskResult(true, msg, 1), speak, (SystemClock.elapsedRealtime() - started) / 1000.0)
+                return finishTask(TaskResult(true, msg, 1), speak, (SystemClock.elapsedRealtime() - started) / 1000.0, goal, "instant", listOf(done.message))
             }
             // Didn't work, or there's more to do: the agent takes it from here.
         }
         val model = Prefs(this).modelClient()
         if (model == null) {
             busy.set(false)
-            return finishTask(TaskResult(false, "Add a Gemini API key in the Wani app first.", 0), speak, 0.0)
+            return finishTask(TaskResult(false, "Add a Gemini API key in the Wani app first.", 0), speak, 0.0, goal, asked)
         }
-        main.post { panel.show("Starting…") }
+        main.post { island.working("Thinking…"); overlay.begin() }
         val agent = Agent(model, executor, this, trace = traceWriter(goal))
         val result = try {
             agent.run(goal, spoken).also { r ->
                 // Remember what worked, so next time it's a shortcut.
-                if (r.ok && spoken == null) shortcuts.learn(goal, startApp, replayed + agent.recorded, r.message)
+                if (r.ok && agent.goal.isNotBlank()) shortcuts.learn(agent.goal, startApp, replayed + agent.recorded, r.message)
             }
         } catch (e: Exception) {
             Log.e(TAG, "task crashed", e)
@@ -184,26 +266,40 @@ class UpdraftService : AccessibilityService(), AgentHost {
         } finally {
             busy.set(false)
         }
-        return finishTask(result, speak, (SystemClock.elapsedRealtime() - started) / 1000.0)
+        return finishTask(result, speak, (SystemClock.elapsedRealtime() - started) / 1000.0, goal, asked, ActivityLog.describe(replayed + agent.recorded))
     }
 
-    private fun finishTask(result: TaskResult, speak: Boolean, secs: Double): TaskResult {
+    private fun finishTask(
+        result: TaskResult, speak: Boolean, secs: Double,
+        goal: String, source: String, actions: List<String> = emptyList(),
+    ): TaskResult {
         // Never pass model text through format(): a "%" in the answer would crash it.
         Log.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, ${"%.1f".format(secs)}s: ${result.message}")
+        // A full disk must never break a task.
+        runCatching {
+            ActivityLog(this).append(ActivityLog.Entry(
+                System.currentTimeMillis(), goal, source, result.ok, result.message, (secs * 1000).toLong(), result.steps, actions,
+            ))
+        }.onFailure { Log.w(TAG, "activity log: ${it.message}") }
         taskActive.set(false)
         main.post {
             bubble.setState(MicBubble.State.IDLE)
-            panel.show((if (result.ok) "✓ " else "") + result.message)
+            overlay.end()
+            panel.hide()
+            if (!listening) island.finished(result.message, result.ok)
         }
-        main.postDelayed({ if (!taskActive.get() && !listening) panel.hide() }, 6000)
         if (listening) {
             // The user is already talking (said "Hey Wani" mid-task): don't talk over them.
         } else if (speak && result.message == STOPPED) {
             handsFree.waitForWakeWord() // nothing to say; a new command may already be coming
         } else if (speak) {
-            // Don't listen to ourselves; after the answer, stay open for a follow-up.
-            handsFree.pause()
-            speaker.say(result.message) { afterAnswer(followUp = result.message != STOPPED) }
+            // While we talk only a clear "Hey Wani" cuts in (a stricter check, so our own voice
+            // can't); if the answer itself says "Updraft", don't listen at all.
+            if (result.message.contains("updraft", ignoreCase = true)) handsFree.pause() else handsFree.waitForWakeWord(whileSpeaking = true)
+            // Only a question gets an open mic afterwards. Listening after every answer heard room
+            // noise and the TV as new commands (and once started acting on them).
+            val asked = result.message.trimEnd().endsWith("?")
+            speaker.say(result.message) { afterAnswer(followUp = asked) }
         }
         return result
     }
@@ -233,16 +329,20 @@ class UpdraftService : AccessibilityService(), AgentHost {
      */
     fun startHandsFree(listenNow: Boolean) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            if (listenNow) {
-                panel.show("Open Wani and allow the microphone")
-                main.postDelayed({ if (!taskActive.get()) panel.hide() }, 4000)
-            }
+            if (listenNow) island.finished("Open Wani and allow the microphone", ok = false)
             return
         }
+        // Muted: only an explicit tap (talkNow) turns the mic back on.
+        if (micMuted && !listenNow) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(muted = true))
+            return
+        }
+        if (micMuted) Prefs(this).micMuted = false
         if (!handsFree.isRunning) {
             goForeground()
             handsFree.start()
         }
+        warmLive(1_500)
         if (listenNow) {
             handsFree.listenNow()
             voiceListener.onWake()
@@ -253,17 +353,33 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Wani”", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_updraft)
-            .setColor(Brand.THERMAL)
-            .setContentTitle("Wani is ready")
-            .setContentText("Say “Hey Wani”. The wake word is detected on your phone.")
-            .setOngoing(true)
-            .build()
         try {
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(NOTIFICATION_ID, notification(muted = false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (e: Exception) {
             Log.w(TAG, "foreground start failed: ${e.message}")
+        }
+    }
+
+    /** The persistent notification, with one-tap Talk and Mute / Turn mic on. */
+    private fun notification(muted: Boolean): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Wani”", NotificationManager.IMPORTANCE_LOW))
+        val b = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_updraft)
+            .setColor(Brand.THERMAL)
+            .setOngoing(true)
+            .setContentIntent(QuickStart.pending(this, QuickStart.ACTION_TALK))
+        return if (muted) {
+            b.setContentTitle("Wani mic is off")
+                .setContentText("Tap to talk, or turn “Hey Wani” back on.")
+                .addAction(Notification.Action.Builder(null, "Turn mic on", QuickStart.pending(this, QuickStart.ACTION_UNMUTE)).build())
+                .build()
+        } else {
+            b.setContentTitle("Wani is ready")
+                .setContentText("Say “Hey Wani”. The wake word is detected on your phone.")
+                .addAction(Notification.Action.Builder(null, "Talk", QuickStart.pending(this, QuickStart.ACTION_TALK)).build())
+                .addAction(Notification.Action.Builder(null, "Mute mic", QuickStart.pending(this, QuickStart.ACTION_MUTE)).build())
+                .build()
         }
     }
 
@@ -271,100 +387,226 @@ class UpdraftService : AccessibilityService(), AgentHost {
         override fun onWake() {
             // "Hey Wani" mid-task means "stop, listen to me".
             if (taskActive.get()) stop("wake word", keepListening = true)
-            speaker.silence()
+            // Its "when done" would switch the mic away from the command we are now recording.
+            speaker.silence(dropCallback = true)
+            // Conversation mode: open the Live session now, so it's ready by the time they finish.
+            live?.abandon()
+            live = null
+            if (liveWanted() != null) {
+                // Take the warm session if there is one; otherwise connect now (slower).
+                val warm = standby?.takeIf { it.usable }
+                standby = null
+                live = (warm ?: LiveVoice(Prefs(this@UpdraftService).geminiKey, liveHost).also(LiveVoice::start)).also { it.claim() }
+                Log.i(TAG, "live: ${if (warm?.ready == true) "warm session" else if (warm != null) "standby still connecting" else "cold start"}")
+                standbyFailures = 0
+            }
+            // Sound + a tap you can feel: people speak sooner (and less into silence) when they
+            // know it's listening.
             chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+            buzz()
             main.post {
                 bubble.setState(MicBubble.State.LISTENING)
-                panel.show("Listening…")
+                island.listening()
             }
         }
 
         override fun onPartial(text: String) {
-            main.post { panel.show("“$text”") }
+            main.post { island.heard(text) }
         }
 
-        override fun onCommand(wav: ByteArray, text: String) {
-            main.post { bubble.setState(MicBubble.State.WORKING); panel.show("Got it…") }
-            // A new command replaces whatever is still running.
+        override fun onCommand(wav: ByteArray, text: String, speechMs: Int) {
+            main.post { bubble.setState(MicBubble.State.WORKING); if (text.isNotBlank()) island.heard(text) }
+            // A new command replaces whatever is still running, but only a real one. ("Hey Wani"
+            // mid-task already stopped the task in onWake; this is follow-ups and barge-ins.)
+            if (taskActive.get() && TranscriptCheck.judge(text, speechMs).verdict != TranscriptCheck.Verdict.GOOD) {
+                Log.i(TAG, "ignored unclear speech during a task: \"$text\"")
+                live?.abandon(); live = null
+                handsFree.waitForWakeWord()
+                return
+            }
             if (taskActive.get()) {
                 stop("new command")
                 val until = SystemClock.uptimeMillis() + 4000
                 while (taskActive.get() && SystemClock.uptimeMillis() < until) Thread.sleep(50)
             }
-            handleVoice(wav, text)
+            handleVoice(wav, text, speechMs)
         }
 
         override fun onNoCommand() {
+            // Nobody spoke (or followed up): end the conversation quietly, keep a warm one ready.
+            live?.let {
+                Log.i(TAG, "live: nobody spoke, conversation closed")
+                it.abandon()
+                live = null
+                warmLive(500)
+            }
             main.post {
-                if (!taskActive.get()) { bubble.setState(MicBubble.State.IDLE); panel.hide() }
+                if (!taskActive.get()) { bubble.setState(MicBubble.State.IDLE); island.hide() }
             }
         }
 
+        override fun onFrame(pcm: ShortArray, count: Int) {
+            live?.audio(pcm, count)
+        }
+
+        override fun onBargeIn(reason: String): Boolean {
+            // Stopped meanwhile: no conversation to cut into.
+            val l = live ?: return false
+            // Silence the reply now; the mic is already recording what they say over it.
+            l.bargeIn()
+            main.post { bubble.setState(MicBubble.State.LISTENING); island.listening() }
+            return true
+        }
+
         override fun onLevel(level: Float) {
-            main.post { bubble.setLevel(level) }
+            main.post { bubble.setLevel(level); island.setLevel(level) }
         }
 
         override fun onError(message: String) {
-            main.post { panel.show("Voice is off: $message") }
+            main.post { island.finished("Voice is off: $message", ok = false) }
         }
     }
 
     /**
-     * Speech → text → task. [text] is the on-device (Moonshine) transcript from the mic loop;
-     * null means "transcribe [wav] here" (debug bridge). Text runs like a typed command, so
-     * instant commands and learned shortcuts skip the model entirely.
+     * Speech → text → task, picking the fastest path that is still right:
+     *
+     *  1. On-device transcript looks right and is an instant command or a learned shortcut
+     *     → run it now, no network (tens of ms).
+     *  2. Looks right but needs the agent → the agent's first model call also *hears the audio*,
+     *     so names ("Amit Rai"), Hinglish and accents are fixed at no extra round trip.
+     *  3. Looks wrong (nonsense, loops, far too many/few words for the speech: Hindi, background
+     *     talk) → one quick cloud "hear" call; background talk is dropped, a real command then
+     *     goes down paths 1-2 as text.
+     *
+     * [text]: the on-device transcript from the mic loop; null = transcribe [wav] here (debug).
      */
-    fun handleVoice(wav: ByteArray, text: String? = null, onDone: (TaskResult) -> Unit = {}) {
+    fun handleVoice(wav: ByteArray, text: String? = null, speechMs: Int = -1, onDone: (TaskResult) -> Unit = {}) {
         val voiced = VoiceRecorder.speechFrames(wav)
         Log.i(TAG, "voice clip: ${(wav.size - 44) / 32}ms, $voiced loud frames")
-        if (voiced < VoiceRecorder.MIN_SPEECH_FRAMES) {
-            // Never transcribe silence: speech models make up commands out of it.
-            main.post {
-                bubble.setState(MicBubble.State.IDLE)
-                panel.show("I didn't hear anything — is the mic on?")
-                main.postDelayed({ if (!taskActive.get()) panel.hide() }, 3000)
-            }
+        fun notHeard(message: String) {
+            live?.abandon(); live = null
+            main.post { warmLive(1_000) }
+            main.post { bubble.setState(MicBubble.State.IDLE); island.finished(message, ok = false) }
             handsFree.waitForWakeWord()
-            onDone(TaskResult(false, "I didn't hear anything.", 0))
-            return
+            onDone(TaskResult(false, message, 0))
         }
-        // Moonshine still loading (first second after start) or failed: Gemini hears the audio instead.
+        // Never transcribe silence: speech models make up commands out of it.
+        if (voiced < VoiceRecorder.MIN_SPEECH_FRAMES) return notHeard("I didn't hear anything — is the mic on?")
+
+        val model = Prefs(this).modelClient()
         val onDevice = stt.ready
         val heard = when {
             !onDevice -> ""
             text != null -> text
             else -> SpeechToText.withoutWakeWord(stt.transcribeWav(wav))
         }
-        if (onDevice && heard.isBlank()) {
-            main.post {
-                bubble.setState(MicBubble.State.IDLE)
-                panel.show("I didn't catch that")
-                main.postDelayed({ if (!taskActive.get()) panel.hide() }, 3000)
-            }
+        val check = if (onDevice) TranscriptCheck.judge(heard, if (speechMs >= 0) speechMs else voiced * 50)
+            else TranscriptCheck.Result(TranscriptCheck.Verdict.DOUBTFUL, "on-device model ${stt.loadError ?: "loading"}")
+        val good = check.verdict == TranscriptCheck.Verdict.GOOD
+        // Noise often turns into a stray first sentence ("Excellent. Open YouTube"): an instant
+        // command may start at any sentence.
+        val instantText = if (good) instantCommand(heard) else null
+        val instant = instantText != null
+        Log.i(TAG, "voice route: ${check.verdict} (${check.reason}), ${if (instant) "instant" else if (!good) "cloud hears it" else "agent hears it"}: \"$heard\"")
+
+        // Conversation mode: Live already heard every word; it answers or calls our agent. Instant
+        // commands stay on the phone (faster), and if Live fails we come back here without it.
+        live?.let { l ->
+            if (instant || !l.usable || text == null) { l.abandon(); live = null; main.post { warmLive(1_000) }; return@let }
             handsFree.waitForWakeWord()
-            onDone(TaskResult(false, "I didn't catch that.", 0))
+            main.post { bubble.setState(MicBubble.State.WORKING); island.working(if (good) "“$heard”" else "…") }
+            l.endOfSpeech {
+                if (live === l) live = null
+                warmLive(1_000)
+                handleVoice(wav, text, speechMs, onDone)
+            }
+            onDone(TaskResult(true, "handed to Live", 0))
             return
         }
-        if (Prefs(this).modelClient() == null && FastPath.plan(heard) == null && shortcuts.match(heard) == null) {
-            main.post { panel.show("Add a Gemini API key in the Wani app first."); bubble.setState(MicBubble.State.IDLE) }
-            handsFree.waitForWakeWord()
-            onDone(TaskResult(false, "no key", 0))
-            return
+        if (model == null && !instant) {
+            return notHeard(if (good) "Add a Gemini API key in the Wani app first." else "Sorry, I didn't catch that.")
         }
         if (!taskActive.compareAndSet(false, true)) { handsFree.waitForWakeWord(); onDone(TaskResult(false, "Already working on something.", 0)); return }
         executor.stopped.set(false)
         // While working, only the wake word is live: "Hey Wani" interrupts with a new command.
         handsFree.waitForWakeWord()
-        main.post { bubble.setState(MicBubble.State.WORKING); panel.show(if (heard.isNotBlank()) "“${heard.take(60)}”" else "Got it…") }
+        main.post { bubble.setState(MicBubble.State.WORKING); if (heard.isNotBlank() && good) island.heard(heard) else island.working("Listening again…") }
         worker.submit { guarded {
-            if (onDevice) {
-                Log.i(TAG, "heard on-device: \"$heard\"")
-                onDone(executeTask(heard, speak = true))
-            } else {
-                Log.i(TAG, "on-device speech-to-text not ready (${stt.loadError ?: "loading"}), sending audio to the model")
-                onDone(executeTask("", speak = true, spoken = wav))
+            when {
+                instant -> onDone(executeTask(instantText!!, speak = true))
+                good -> onDone(executeTask(heard, speak = true, spoken = wav))
+                else -> {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val cloud = try { model!!.hear(wav, heard) } catch (e: Exception) {
+                        Log.w(TAG, "cloud hear failed: ${e.message}"); null
+                    }
+                    Log.i(TAG, "cloud heard in ${SystemClock.elapsedRealtime() - t0}ms: \"${cloud?.text}\" (for assistant: ${cloud?.forAssistant})")
+                    if (cloud == null || cloud.text.isBlank() || !cloud.forAssistant) {
+                        taskActive.set(false)
+                        notHeard("Sorry, I didn't catch that.")
+                    } else {
+                        main.post { island.heard(cloud.text) }
+                        onDone(executeTask(cloud.text, speak = true))
+                    }
+                }
             }
         } }
+    }
+
+    /** The transcript, or its tail from some sentence on, if that is an instant command or a shortcut. */
+    private fun instantCommand(text: String): String? {
+        var rest = text.trim()
+        repeat(3) {
+            if (rest.isEmpty()) return null
+            if (FastPath.plan(rest) != null || shortcuts.match(rest) != null) return rest
+            val cut = Regex("""[.!?]\s+""").find(rest) ?: return null
+            rest = rest.substring(cut.range.last + 1).trim()
+        }
+        return null
+    }
+
+    private val liveHost = object : LiveVoice.Host {
+        override fun runLiveTask(goal: String, done: (TaskResult) -> Unit) {
+            if (!taskActive.compareAndSet(false, true)) { done(TaskResult(false, "I'm already doing something.", 0)); return }
+            executor.stopped.set(false)
+            main.post { bubble.setState(MicBubble.State.WORKING) }
+            worker.submit {
+                var result = TaskResult(false, "Something went wrong.", 0)
+                try { guarded { result = executeTask(goal, speak = false) } } finally { done(result) }
+            }
+        }
+
+        override fun liveHeard(text: String) { main.post { island.heard(text) } }
+
+        override fun liveSaying(text: String) {
+            liveSaid = text
+            main.post { if (!taskActive.get()) island.working(text) }
+        }
+
+        override fun liveSpeaking() {
+            // Full duplex: the mic stays open so the user can interrupt; HandsFree keeps our own
+            // voice out.
+            handsFree.duplex()
+            speaker.silence()
+        }
+
+        override fun liveInterrupted() = handsFree.interrupted()
+
+        override fun liveTurnOver(askedQuestion: Boolean) {
+            // A conversation: after any reply, a few seconds to follow up without the wake word.
+            // If nobody speaks, onNoCommand closes the session.
+            if (askedQuestion) handsFree.listenForFollowUp() else handsFree.listenForFollowUp(HandsFree.CONVERSATION_FOLLOW_UP_MS)
+            val said = liveSaid
+            main.post {
+                bubble.setState(MicBubble.State.LISTENING)
+                if (askedQuestion || said.isBlank()) island.listening() else island.finished(said, ok = true)
+            }
+        }
+
+        override fun liveSayFallback(text: String) {
+            if (text.contains("wani", ignoreCase = true)) handsFree.pause() else handsFree.waitForWakeWord(whileSpeaking = true)
+            speaker.say(text) { handsFree.waitForWakeWord() }
+        }
     }
 
     /** Runs a task job so that no crash can leave Wani stuck in "working". */
@@ -375,7 +617,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             Log.e(TAG, "task job crashed", e)
             busy.set(false)
             taskActive.set(false)
-            main.post { bubble.setState(MicBubble.State.IDLE); panel.show("Something went wrong — try again") }
+            main.post { bubble.setState(MicBubble.State.IDLE); island.finished("Something went wrong — try again", ok = false) }
         }
     }
 
@@ -403,20 +645,21 @@ class UpdraftService : AccessibilityService(), AgentHost {
     override fun confirm(question: String): Boolean {
         val latch = CountDownLatch(1)
         var allowed = false
-        main.post { panel.ask(question) { ok -> allowed = ok; latch.countDown() } }
+        main.post { island.working("Waiting for your OK"); panel.ask(question) { ok -> allowed = ok; latch.countDown() } }
         // Waits for a human. Stop also answers (with "no"); there is no auto-approve on timeout.
         while (!latch.await(250, TimeUnit.MILLISECONDS)) {
             if (executor.stopped.get()) { main.post { panel.reply(false) }; return false }
         }
+        main.post { panel.hide() }
         return allowed && !executor.stopped.get()
     }
 
     override fun heard(text: String) {
-        main.post { panel.show("“${text.take(60)}”") }
+        main.post { island.heard(text) }
     }
 
     override fun status(text: String) {
-        main.post { panel.show(text) }
+        main.post { island.working(text) }
     }
 
     /**
@@ -424,7 +667,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
      * display, scales it to 540px wide and returns JPEG bytes. Runs on the worker thread.
      */
     override fun screenshot(): ByteArray? {
-        setOwnUiHidden(true)
+        // Banking, passwords, authenticators...: the model never sees their pixels.
+        if (ScreenReader.sensitiveOnScreen(this)) { Log.i(TAG, "screenshot refused: sensitive app on screen"); return null }
+        setOwnUiHidden(true, screenshot = true)
         try {
             repeat(3) { attempt ->
                 val done = CountDownLatch(1)
@@ -458,18 +703,24 @@ class UpdraftService : AccessibilityService(), AgentHost {
     }
 
     /** Hide (and make touch-transparent) our floating UI, for screenshots and raw gestures. */
-    private fun setOwnUiHidden(hidden: Boolean) {
+    /**
+     * [screenshot]: also hide the untouchable layers (cursor, voice pill) so the model doesn't see
+     * them. Raw taps only need the touchable ones (bubble, panel) out of the way: the cursor must
+     * stay visible while it taps.
+     */
+    private fun setOwnUiHidden(hidden: Boolean, screenshot: Boolean = false) {
         ignoreOwnUiTouchesUntil = SystemClock.uptimeMillis() + if (hidden) 10_000 else 800
         val applied = CountDownLatch(1)
         main.post {
             val generation = ++ownUiGeneration
             if (hidden) {
                 panel.setHidden(true); bubble.setHidden(true)
+                if (screenshot) { island.setHidden(true); overlay.setHidden(true) }
             } else {
                 // Injected touches can still be in flight when the gesture reports "completed";
                 // come back a bit later, unless something hid us again meanwhile.
                 main.postDelayed({
-                    if (generation == ownUiGeneration) { panel.setHidden(false); bubble.setHidden(false) }
+                    if (generation == ownUiGeneration) { panel.setHidden(false); bubble.setHidden(false); island.setHidden(false); overlay.setHidden(false) }
                 }, 300)
             }
             applied.countDown()
@@ -489,16 +740,20 @@ class UpdraftService : AccessibilityService(), AgentHost {
     /** Debug builds: answer a pending confirmation from adb. */
     fun debugAnswer(allowed: Boolean) = main.post { panel.reply(allowed) }
 
+    private fun buzz() = runCatching {
+        getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+    }
+
     // ---- stop / kill switch -------------------------------------------------
 
     /** Stops whatever is running and blocks further input until [resume]. */
     /** [keepListening]: the stop came from "Hey Wani" itself, so the new command is being recorded. */
     fun stop(source: String = "user", keepListening: Boolean = false) {
+        if (!keepListening) { live?.abandon(); live = null; main.post { warmLive(1_000) } }
         if (listening && !keepListening) handsFree.waitForWakeWord()
         speaker.silence()
         executor.stopped.set(true)
-        main.post { panel.reply(false); panel.show("Stopped") }
-        main.postDelayed({ if (!busy.get()) panel.hide() }, 3000)
+        main.post { panel.reply(false); panel.hide(); if (!keepListening) island.finished("Stopped", ok = false) }
         Log.i(TAG, "stopped by $source")
     }
 
@@ -530,10 +785,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
         debugBridge?.let { runCatching { unregisterReceiver(it) } }
         if (::overlay.isInitialized) overlay.detach()
         if (::panel.isInitialized) panel.detach()
+        if (::island.isInitialized) island.detach()
         if (::bubble.isInitialized) bubble.detach()
         if (::speaker.isInitialized) speaker.shutdown()
         if (::handsFree.isInitialized) handsFree.shutdown()
         if (::stt.isInitialized) stt.close()
+        live?.abandon()
+        standby?.abandon()
         chime?.release()
         if (::worker.isInitialized) worker.shutdownNow()
         super.onDestroy()

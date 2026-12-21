@@ -1,0 +1,6 @@
+title: LinkedIn
+names: linkedin, linked in
+packages: com.linkedin.android
+- Search: the search bar at the top.
+- Messages: the chat icon at the top right; open a conversation, type, then "Send".
+- Dismiss Premium offers and "Add to home screen" with close/"Not now".
