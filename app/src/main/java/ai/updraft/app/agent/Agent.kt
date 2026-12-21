@@ -539,6 +539,14 @@ class Agent(
         return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             Log.i(TAG, "deep link: $link")
+            // A cold start (Settings after a force-stop) takes 1-2 s; reading before it's in front
+            // shows the old screen and the model goes the long way round.
+            val target = context.packageManager.resolveActivity(intent, 0)?.activityInfo?.packageName
+            val service = host as? android.accessibilityservice.AccessibilityService
+            if (target != null && service != null) {
+                val until = host.now() + 2500
+                while (host.now() < until && service.rootInActiveWindow?.packageName?.toString() != target) Thread.sleep(40)
+            }
             true
         } catch (e: Exception) {
             // Not on this phone (OEM settings differ): just do it the normal way.

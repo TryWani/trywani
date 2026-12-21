@@ -112,25 +112,30 @@ class Planner(private val model: ModelClient, private val trace: ((String) -> Un
         }
 
         private val SETTINGS_VERB = Regex(
-            """^(?:please\s+)?(?:turn|switch|enable|disable|open|set|change|increase|decrease|raise|lower|reduce|show|check|go to|make)\b|\bsettings?\b|^how much\b""")
+            """^(?:please\s+)?(?:turn|switch|enable|disable|open|set|change|increase|decrease|raise|lower|reduce|show|check|go to|make)\b""" +
+                // Spanish: "abre los ajustes de wifi", "activa el modo oscuro".
+                """|^(?:por favor\s+)?(?:abre|abrir|activa|activar|desactiva|desactivar|enciende|apaga|pon|sube|baja)\b""" +
+                // Hindi / Hinglish: "wifi settings kholo", "dark mode on karo".
+                """|\b(?:kholo|khol do|chalu karo|band karo|on karo|off karo|on kar do|off kar do)$""" +
+                """|\b(?:settings?|ajustes|configuraci[oó]n)\b|^how much\b""")
         private val OTHER_APP = Regex(
             """\b(?:search|youtube|chrome|google|browser|whatsapp|message|text|sms|email|mail|call|maps|play store|spotify|instagram|app called)\b""")
         private fun w(p: String) = Regex("""\b(?:$p)\b""")
         /** First match wins: the more specific pages come before the general ones. */
         private val LOCAL_LINKS = listOf(
-            w("dark (?:mode|theme)|night mode|light (?:mode|theme)") to "android.settings.DARK_THEME_SETTINGS",
+            w("dark (?:mode|theme)|night mode|light (?:mode|theme)|modo oscuro|tema oscuro") to "android.settings.DARK_THEME_SETTINGS",
             w("night light|eye comfort|blue light") to "android.settings.NIGHT_DISPLAY_SETTINGS",
-            w("battery saver|power sav(?:ing|er)|low power mode") to "android.settings.BATTERY_SAVER_SETTINGS",
-            w("battery") to "android.intent.action.POWER_USAGE_SUMMARY",
+            w("battery saver|power sav(?:ing|er)|low power mode|ahorro de (?:bater[ií]a|energ[ií]a)") to "android.settings.BATTERY_SAVER_SETTINGS",
+            w("battery|bater[ií]a") to "android.intent.action.POWER_USAGE_SUMMARY",
             w("wi-?fi|wireless") to "android.settings.WIFI_SETTINGS",
             w("bluetooth") to "android.settings.BLUETOOTH_SETTINGS",
-            w("airplane mode|aeroplane mode|flight mode") to "android.settings.AIRPLANE_MODE_SETTINGS",
+            w("airplane mode|aeroplane mode|flight mode|modo avi[oó]n") to "android.settings.AIRPLANE_MODE_SETTINGS",
             w("mobile data|data usage|data saver") to "android.settings.DATA_USAGE_SETTINGS",
-            w("brightness|screen timeout|display settings|font size") to "android.settings.DISPLAY_SETTINGS",
-            w("location|gps") to "android.settings.LOCATION_SOURCE_SETTINGS",
-            w("storage") to "android.settings.INTERNAL_STORAGE_SETTINGS",
+            w("brightness|screen timeout|display settings|font size|brillo") to "android.settings.DISPLAY_SETTINGS",
+            w("location|gps|ubicaci[oó]n") to "android.settings.LOCATION_SOURCE_SETTINGS",
+            w("storage|almacenamiento") to "android.settings.INTERNAL_STORAGE_SETTINGS",
             w("ringtone|sound settings|vibration|do not disturb") to "android.settings.SOUND_SETTINGS",
-            w("language") to "android.settings.LOCALE_SETTINGS",
+            w("language|idioma") to "android.settings.LOCALE_SETTINGS",
             w("date and time|time zone|timezone") to "android.settings.DATE_SETTINGS",
             w("nfc") to "android.settings.NFC_SETTINGS",
             w("accessibility") to "android.settings.ACCESSIBILITY_SETTINGS",

@@ -43,6 +43,13 @@ class PlannerTest {
         assertEquals("android.settings.INTERNAL_STORAGE_SETTINGS", Planner.localLink("how much storage is used on this phone?"))
     }
 
+    @Test fun `spanish and hindi settings requests too`() {
+        assertEquals("android.settings.WIFI_SETTINGS", Planner.localLink("abre los ajustes de wifi"))
+        assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("activa el modo oscuro"))
+        assertEquals("android.settings.BLUETOOTH_SETTINGS", Planner.localLink("bluetooth on karo"))
+        assertNull(Planner.localLink("YouTube kholo"))
+    }
+
     @Test fun `anything about another app is left to the model`() {
         assertNull(Planner.localLink("search YouTube for wifi tips"))
         assertNull(Planner.localLink("text Amit that my battery is low"))

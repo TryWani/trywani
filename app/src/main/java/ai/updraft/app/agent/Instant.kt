@@ -37,9 +37,10 @@ class Instant(private val service: AccessibilityService, private val executor: E
             is Plan.OpenApp -> executor.openApp(plan.app, waitUntilShown)
             is Plan.NewTab -> newTab(plan.url, waitUntilShown)
             is Plan.YouTubeSearch -> youtube(plan.query, waitUntilShown)
-            is Plan.WebSearch -> start(
-                Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, plan.query),
-                "Searching for ${plan.query}", waitUntilShown,
+            is Plan.WebSearch -> firstThatWorks(
+                // Some browsers (Chrome) list WEB_SEARCH but refuse it from other apps.
+                { start(Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, plan.query), "Searching for ${plan.query}", waitUntilShown, throwIfMissing = true) },
+                { start(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(plan.query))), "Searching for ${plan.query}", waitUntilShown) },
             )
             is Plan.Torch -> torch(plan.on)
             is Plan.Volume -> volume(plan.change)
@@ -67,9 +68,10 @@ class Instant(private val service: AccessibilityService, private val executor: E
                 "Showing ${plan.query} on the map", waitUntilShown,
             )
             is Plan.Spotify -> spotify(plan.query, waitUntilShown)
-            is Plan.StoreSearch -> start(
-                Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(plan.query) + "&c=apps")),
-                "Searching the Play Store for ${plan.query}", waitUntilShown,
+            is Plan.StoreSearch -> firstThatWorks(
+                { start(Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(plan.query) + "&c=apps")), "Searching the Play Store for ${plan.query}", waitUntilShown, throwIfMissing = true) },
+                // No store app (or it refuses): the web store shows the same results.
+                { start(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/search?c=apps&q=" + Uri.encode(plan.query))), "Searching the Play Store for ${plan.query}", waitUntilShown) },
             )
             is Plan.Event -> event(plan, waitUntilShown)
             is Plan.SettingsPage -> settings(plan.page, waitUntilShown)
@@ -262,6 +264,16 @@ class Instant(private val service: AccessibilityService, private val executor: E
             else -> return ActionResult.fail("unknown action $name")
         }
         return if (service.performGlobalAction(id)) ActionResult.ok(said) else ActionResult.fail("$said failed")
+    }
+
+    /** The first way that starts; a missing app or a refused intent moves on to the next way. */
+    private fun firstThatWorks(vararg ways: () -> ActionResult): ActionResult {
+        var last = ActionResult.fail("No app on this phone can do that")
+        for (way in ways) {
+            last = try { way() } catch (e: ActivityNotFoundException) { continue } catch (e: SecurityException) { continue }
+            if (last.ok) return last
+        }
+        return last
     }
 
     private fun start(
