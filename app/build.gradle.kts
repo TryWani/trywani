@@ -14,11 +14,27 @@ android {
         versionName = "0.1.0"
     }
 
+    // Release signing comes from the environment (scripts/release.sh); nothing secret in git.
+    signingConfigs {
+        System.getenv("UPDRAFT_KEYSTORE")?.let { path ->
+            create("release") {
+                storeFile = file(path)
+                storePassword = System.getenv("UPDRAFT_STORE_PASSWORD")
+                keyAlias = System.getenv("UPDRAFT_KEY_ALIAS")
+                keyPassword = System.getenv("UPDRAFT_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release")
         }
     }
+
+    // Unit tests run on the JVM; android.util.Log etc. return defaults instead of throwing.
+    testOptions { unitTests.isReturnDefaultValues = true }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -33,4 +49,6 @@ dependencies {
     // On-device speech-to-text: Moonshine Tiny Streaming, English (MIT). "@aar" = the core library
     // only, without the appcompat / okhttp / WorkManager its download and UI helpers pull in.
     implementation("ai.moonshine:moonshine-voice:0.1.6@aar")
+
+    testImplementation("junit:junit:4.13.2")
 }

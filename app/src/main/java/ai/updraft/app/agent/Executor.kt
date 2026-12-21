@@ -401,7 +401,8 @@ class Executor(
 
     private companion object {
         /** Head start for the cursor before we act; the glide itself finishes in parallel. */
-        /** Lets the cursor (mostly) arrive before the touch lands: it should never trail the tap. */
-        const val HIGHLIGHT_LEAD_MS = 150L
+        /** The touch goes out ~halfway through the cursor's glide (it's ~90% there by then): taps
+         *  never wait for an animation, yet the cursor doesn't visibly trail them. */
+        const val HIGHLIGHT_LEAD_MS = 80L
     }
 }

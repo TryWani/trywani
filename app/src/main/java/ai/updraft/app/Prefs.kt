@@ -15,6 +15,11 @@ class Prefs(context: Context) {
         get() = sp.getString("gemini_model", null)?.takeIf { it.isNotBlank() } ?: GeminiClient.DEFAULT_MODEL
         set(v) = sp.edit().putString("gemini_model", v.trim()).apply()
 
+    /** The user turned the always-on mic off (notification / tile). Survives restarts. */
+    var micMuted: Boolean
+        get() = sp.getBoolean("mic_muted", false)
+        set(v) = sp.edit().putBoolean("mic_muted", v).apply()
+
     fun modelClient(): GeminiClient? =
         geminiKey.takeIf { it.isNotEmpty() }?.let { GeminiClient(it, geminiModel) }
 }

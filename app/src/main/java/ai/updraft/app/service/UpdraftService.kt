@@ -85,11 +85,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 // Our own injected taps can land on the bubble while it is being hidden; a real
                 // user tap never happens inside that window.
                 if (SystemClock.uptimeMillis() < ignoreOwnUiTouchesUntil) { Log.i(TAG, "ignored bubble tap (own gesture)"); return }
-                when {
-                    taskActive.get() -> stop("bubble")
-                    listening -> { handsFree.waitForWakeWord(); bubble.setState(MicBubble.State.IDLE); island.hide() }
-                    else -> startHandsFree(listenNow = true)
-                }
+                talkNow()
             }
         }).also { it.attach() }
         // On-device speech-to-text: load + warm up now, so the first command is already fast.
@@ -102,6 +98,42 @@ class UpdraftService : AccessibilityService(), AgentHost {
         instance = this
         Log.i(TAG, "service connected")
         startHandsFree(listenNow = false)
+    }
+
+    /** The mic is off by the user's choice: no wake word until they turn it back on. */
+    val micMuted: Boolean get() = Prefs(this).micMuted
+
+    /**
+     * Tap-to-talk from anywhere (bubble, Quick Settings tile, widget): stops a running task,
+     * cancels listening, or starts listening. Talking is an explicit "mic on", even when muted.
+     * Main thread.
+     */
+    fun talkNow() {
+        when {
+            taskActive.get() -> stop("tap")
+            listening -> { handsFree.waitForWakeWord(); bubble.setState(MicBubble.State.IDLE); island.hide() }
+            else -> {
+                if (micMuted) setMicMuted(false, listenNow = true) else startHandsFree(listenNow = true)
+            }
+        }
+    }
+
+    /** Mute: the mic closes completely (no wake word). Unmute: "Hey Updraft" works again. */
+    fun setMicMuted(muted: Boolean, listenNow: Boolean = false) {
+        Prefs(this).micMuted = muted
+        Log.i(TAG, if (muted) "mic muted" else "mic unmuted")
+        if (muted) {
+            if (taskActive.get()) stop("mute")
+            // shutdown() joins the mic thread (up to 1.5 s): never on the main thread.
+            if (handsFree.isRunning) kotlin.concurrent.thread(name = "updraft-mute") { handsFree.shutdown() }
+            main.post { bubble.setState(MicBubble.State.IDLE); island.finished("Mic off. Tap the bubble to talk.", ok = true) }
+            // Stop the microphone foreground service, but keep a way back in the shade.
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(muted = true))
+        } else {
+            startHandsFree(listenNow)
+        }
+        TalkTile.refresh(this)
     }
 
     /** Queue one command line; [onResult] is called on the worker thread. */
@@ -246,6 +278,12 @@ class UpdraftService : AccessibilityService(), AgentHost {
             if (listenNow) island.finished("Open Updraft and allow the microphone", ok = false)
             return
         }
+        // Muted: only an explicit tap (talkNow) turns the mic back on.
+        if (micMuted && !listenNow) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(muted = true))
+            return
+        }
+        if (micMuted) Prefs(this).micMuted = false
         if (!handsFree.isRunning) {
             goForeground()
             handsFree.start()
@@ -260,17 +298,33 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Updraft”", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_updraft)
-            .setColor(Brand.THERMAL)
-            .setContentTitle("Updraft is ready")
-            .setContentText("Say “Hey Updraft”. The wake word is detected on your phone.")
-            .setOngoing(true)
-            .build()
         try {
-            startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(NOTIFICATION_ID, notification(muted = false), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (e: Exception) {
             Log.w(TAG, "foreground start failed: ${e.message}")
+        }
+    }
+
+    /** The persistent notification, with one-tap Talk and Mute / Turn mic on. */
+    private fun notification(muted: Boolean): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Updraft”", NotificationManager.IMPORTANCE_LOW))
+        val b = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_stat_updraft)
+            .setColor(Brand.THERMAL)
+            .setOngoing(true)
+            .setContentIntent(QuickStart.pending(this, QuickStart.ACTION_TALK))
+        return if (muted) {
+            b.setContentTitle("Updraft mic is off")
+                .setContentText("Tap to talk, or turn “Hey Updraft” back on.")
+                .addAction(Notification.Action.Builder(null, "Turn mic on", QuickStart.pending(this, QuickStart.ACTION_UNMUTE)).build())
+                .build()
+        } else {
+            b.setContentTitle("Updraft is ready")
+                .setContentText("Say “Hey Updraft”. The wake word is detected on your phone.")
+                .addAction(Notification.Action.Builder(null, "Talk", QuickStart.pending(this, QuickStart.ACTION_TALK)).build())
+                .addAction(Notification.Action.Builder(null, "Mute mic", QuickStart.pending(this, QuickStart.ACTION_MUTE)).build())
+                .build()
         }
     }
 

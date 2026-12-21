@@ -27,6 +27,10 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             ACTION_STOP -> { service.stop("adb"); write("stopped"); return }
             ACTION_RESUME -> { service.resume(); write("resumed"); return }
             ACTION_ALLOW -> { service.debugAnswer(true); return }
+            // Same paths as the notification buttons / tile / widget (their receiver isn't exported).
+            ACTION_MUTE -> { service.setMicMuted(true); write("muted"); return }
+            ACTION_UNMUTE -> { service.setMicMuted(false); write("unmuted"); return }
+            ACTION_TALK -> { service.talkNow(); write("talk"); return }
             ACTION_DENY -> { service.debugAnswer(false); return }
             ACTION_SETKEY -> {
                 // Never log the key.
@@ -96,13 +100,16 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
         const val ACTION_SETKEY = "ai.updraft.SETKEY"
         const val ACTION_VOICE = "ai.updraft.VOICE"
         const val ACTION_HEAR = "ai.updraft.HEAR"
+        const val ACTION_MUTE = "ai.updraft.MUTE"
+        const val ACTION_UNMUTE = "ai.updraft.UNMUTE"
+        const val ACTION_TALK = "ai.updraft.TALK"
 
         fun registerIfDebuggable(service: UpdraftService): DebugBridge? {
             val debuggable = service.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             if (!debuggable) return null
             val bridge = DebugBridge(service)
             val filter = IntentFilter().apply {
-                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR).forEach(::addAction)
+                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK).forEach(::addAction)
             }
             service.registerReceiver(bridge, filter, Context.RECEIVER_EXPORTED)
             return bridge

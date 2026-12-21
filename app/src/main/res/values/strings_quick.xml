@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quick start surfaces (tile, widget, notification). Kept apart from strings.xml. -->
+<resources>
+    <string name="tile_label">Updraft</string>
+    <string name="widget_label">Hey Updraft</string>
+    <string name="widget_description">Tap to talk to Updraft</string>
+</resources>

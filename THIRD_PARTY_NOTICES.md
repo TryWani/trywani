@@ -13,3 +13,9 @@ Libraries and models (binary, unmodified):
 Design references (ideas, not code):
 - Opensky (MIT) — desktop-control safety rules: re-check target before input, no automatic retries.
 - Freefall (MIT) — decision model → planner → safety gate → executor pipeline.
+
+## Joyride (cursor idle motion)
+
+The cursor's idle rocking in `service/HighlightOverlay.kt` (two-sine rock around the tip, eased
+in after the cursor rests) follows `CursorIdle.kt` from Joyride by fun.inc,
+https://github.com/fundotinc/joyride, MIT License, Copyright (c) fun.inc.

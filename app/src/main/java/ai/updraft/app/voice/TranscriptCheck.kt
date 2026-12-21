@@ -32,12 +32,11 @@ object TranscriptCheck {
         }
         // People speak ~1.5-4.5 words a second. Far more words than speech time = made up;
         // far fewer = most of what was said wasn't understood (often another language).
+        // A little slack for short clips ("Open YouTube" can count as under a second of loud speech).
         val secs = speechMs / 1000.0
-        if (secs >= 1.0) {
-            val rate = words.size / secs
-            if (rate > 6.0) return Result(Verdict.DOUBTFUL, "too many words for the speech (%.1f/s)".format(rate))
-            if (secs >= 2.5 && rate < 0.6) return Result(Verdict.DOUBTFUL, "too few words for the speech (%.1f/s)".format(rate))
-        }
+        val most = 2 + secs * 6
+        if (words.size > most) return Result(Verdict.DOUBTFUL, "${words.size} words in %.1f s of speech".format(secs))
+        if (secs >= 2.5 && words.size / secs < 0.6) return Result(Verdict.DOUBTFUL, "too few words for the speech (%.1f/s)".format(words.size / secs))
         // Fragments the model emits for noise: "Yes.", "Okay", "Excuse me, shirt kind."
         if (words.size <= 2 && words.all { it in FILLER }) return Result(Verdict.EMPTY, "filler only")
         return Result(Verdict.GOOD, "ok")

@@ -83,8 +83,11 @@ class Agent(
         var rejectedDones = 0
         var previousScreen: String? = null
 
+        val startedAt = host.now()
         for (step in 1..maxSteps) {
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
+            // A task that runs this long is lost, not slow: stop rather than wander on someone's phone.
+            if (host.now() - startedAt > MAX_TASK_MS) return TaskResult(false, "This is taking too long, so I stopped.", step - 1)
             val before: String = screen ?: timed("settle") { settleAfter(lastActionAt, null) }
 
             // Vision fallback: attach a screenshot only when the element list isn't enough.
@@ -431,6 +434,9 @@ class Agent(
             - For questions: complete if the claim answers it and the screen supports the answer.
             - If the GOAL is not a phone task (greeting, chit-chat, general knowledge), complete = true.
         """.trimIndent()
+
+        /** Hard cap on one task's wall-clock time. */
+        const val MAX_TASK_MS = 180_000L
 
         val SYSTEM_PROMPT = """
             You are Updraft, an assistant that operates an Android phone for the user.
