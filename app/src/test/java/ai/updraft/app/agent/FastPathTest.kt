@@ -13,6 +13,30 @@ class FastPathTest {
         assertEquals("youtube", (FastPath.plan("Open YouTube.") as Plan.OpenApp).app)
     }
 
+    @Test fun `open an app in Spanish`() {
+        assertEquals(FastPath.Plan.OpenApp("youtube", null), FastPath.plan("abre YouTube"))
+        assertEquals(FastPath.Plan.OpenApp("spotify", null), FastPath.plan("abrir la app de Spotify"))
+        // Settings pages go to the deep links, not to an app called "los ajustes de wifi".
+        assertEquals(null, (FastPath.plan("abre los ajustes de wifi") as? FastPath.Plan.OpenApp))
+    }
+
+    @Test fun `open settings then a page is that page`() {
+        assertEquals(FastPath.Plan.SettingsPage("battery"), FastPath.plan("open settings and tap battery"))
+        assertEquals(FastPath.Plan.SettingsPage("wifi"), FastPath.plan("Open settings, then go to Wi-Fi"))
+        // Not a known page: the agent does it.
+        assertEquals(FastPath.Plan.OpenApp("settings", "open settings and tap about phone"), FastPath.plan("open settings and tap about phone"))
+    }
+
+    @Test fun `brightness needs no model`() {
+        assertEquals(FastPath.Plan.Brightness(100), FastPath.plan("set the screen brightness to maximum"))
+        assertEquals(FastPath.Plan.Brightness(100), FastPath.plan("max brightness"))
+        assertEquals(FastPath.Plan.Brightness(0), FastPath.plan("brightness to minimum"))
+        assertEquals(FastPath.Plan.Brightness(40), FastPath.plan("Set brightness to 40%"))
+        assertEquals(FastPath.Plan.Brightness(null, up = true), FastPath.plan("make the screen brighter"))
+        assertEquals(FastPath.Plan.Brightness(null, up = false), FastPath.plan("dim the screen"))
+        assertEquals(null, FastPath.plan("brightness to 400%"))
+    }
+
     @Test fun `timers in digits and in words`() {
         assertEquals(300, (FastPath.plan("Set a timer for 5 minutes.") as Plan.Timer).seconds)
         assertEquals(1500, (FastPath.plan("set a timer for twenty five minutes") as Plan.Timer).seconds)

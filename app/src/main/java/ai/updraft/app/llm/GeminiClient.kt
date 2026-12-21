@@ -92,13 +92,47 @@ class GeminiClient(
      * let the caller wait (with [ModelException.retryAfterMs]).
      */
     private fun request(system: String, userParts: JSONArray, thinking: String?): String {
-        val models = (listOf(model) + FALLBACK_MODELS).distinct()
+        val kind = latencyKey(userParts, thinking)
+        val hedgeAfter = ((typicalMs[kind] ?: 1600L) * 5 / 2).coerceIn(2500L, 8000L)
+        val results = java.util.concurrent.LinkedBlockingQueue<Result<String>>()
+        fun launch(order: List<String>, name: String) = Thread({
+            results.put(runCatching { requestAny(order, system, userParts, thinking) })
+        }, name).apply { isDaemon = true }.start()
+        val order = (listOf(model) + FALLBACK_MODELS).distinct()
+        launch(order, "updraft-gemini")
+        // Tail latency: now and then one call hangs for 20-45 s while the same request answers
+        // in ~1 s when sent again. If this one is well past its usual time, ask a second model
+        // too and take whichever answers first. Costs a duplicate call only on the slow ones.
+        val first = results.poll(hedgeAfter, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (first != null) return first.getOrThrow()
+        android.util.Log.i("Updraft", "gemini: no answer from $model in ${hedgeAfter}ms, asking again in parallel")
+        launch(order.drop(1) + order.first(), "updraft-gemini-hedge")
+        val a = results.take()
+        if (a.isSuccess) return a.getOrThrow()
+        // One failed: the other may still answer.
+        val b = results.poll(30, java.util.concurrent.TimeUnit.SECONDS) ?: return a.getOrThrow()
+        return if (b.isSuccess) b.getOrThrow() else a.getOrThrow()
+    }
+
+    /** Calls of the same shape take about as long: text only vs with media, thinking or not. */
+    private fun latencyKey(userParts: JSONArray, thinking: String?): String {
+        val media = (0 until userParts.length()).any { userParts.optJSONObject(it)?.has("inlineData") == true }
+        return "$model|$thinking|${if (media) "media" else "text"}"
+    }
+
+    private fun requestAny(models: List<String>, system: String, userParts: JSONArray, thinking: String?): String {
         var lastError: ModelException? = null
         for (m in models) {
             val until = cooldownUntil[m] ?: 0L
             if (System.currentTimeMillis() < until) continue
             try {
-                return requestModel(m, system, userParts, thinking)
+                val t = System.currentTimeMillis()
+                val out = requestModel(m, system, userParts, thinking)
+                // Capped: one hung call must not push the hedge out for the calls after it.
+                val ms = (System.currentTimeMillis() - t).coerceAtMost(4000)
+                val key = latencyKey(userParts, thinking)
+                typicalMs[key] = typicalMs[key]?.let { (it * 3 + ms) / 4 } ?: ms
+                return out
             } catch (e: ModelException) {
                 if (e.rateLimited) {
                     cooldownUntil[m] = System.currentTimeMillis() + (e.retryAfterMs ?: 20_000)
@@ -129,7 +163,7 @@ class GeminiClient(
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
-            readTimeout = 45_000
+            readTimeout = 25_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("x-goog-api-key", apiKey)
@@ -214,6 +248,8 @@ class GeminiClient(
         /** Model -> epoch ms until which it is rate limited. Shared by all clients in the process. */
         private val cooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
         @Volatile private var lastWarm = 0L
+        /** Recent typical latency (ms) per call shape, see [latencyKey]: when to send a hedge. */
+        private val typicalMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         /** Similar fast models with separate free-tier quotas, tried in order on a 429. */
         private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview")

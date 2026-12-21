@@ -275,6 +275,8 @@ class Agent(
             val expectDone = lines.last().takeIf { lines.size > 1 && it.substringBefore(' ').lowercase() == "done" }
                 ?.substringAfter(' ', "")?.trim()
             val batch = if (expectDone != null) lines.dropLast(1) else lines
+            val shownBefore = executor.snapshot
+            var tappedOnly: UiElement? = null
             for ((i, line) in batch.withIndex()) {
                 if (executor.stopped.get()) return TaskResult(false, "Stopped.", step)
                 val action = try {
@@ -315,6 +317,7 @@ class Agent(
                 }
                 history += "$step. $what → ${if (result.ok) "ok" else "FAILED: ${result.message}"}"
                 if (result.ok) Shortcuts.Step.of(action, target, risky && i == batch.lastIndex)?.let { recorded += it }
+                tappedOnly = if (result.ok && batch.size == 1 && action is Action.Tap) target else null
                 if (!result.ok) { batchFailed = true; break }
                 // Opening an app or going back/home brings a whole new screen: anything else in
                 // this batch was planned blind for the old one (that's how a message once went to
@@ -344,6 +347,12 @@ class Agent(
             val after = screen
             if (expectDone != null && !batchFailed && !brokeOff && after != null && after != before) {
                 val claim = expectDone.ifEmpty { say.ifEmpty { "Done." } }
+                // "Turn off dark mode" + one tap on a switch that now reads off: the screen says
+                // it already, no need to ask a model (~1 s).
+                if (toggleConfirmed(tappedOnly, shownBefore, executor.snapshot)) {
+                    Log.i(TAG, "done: the switch shows it, no check needed")
+                    return TaskResult(true, claim, step)
+                }
                 val missing = timed("check") { verifyDone(goal, history, before, after, claim) }
                 if (missing == null) return TaskResult(true, claim, step)
                 Log.i(TAG, "early done rejected: $missing")
@@ -351,6 +360,25 @@ class Agent(
             }
         }
         return TaskResult(false, "Gave up after $maxSteps steps.", maxSteps)
+    }
+
+    /**
+     * The single switch [tapped] (or inside the tapped row) flipped to what [goal] asked, on a
+     * row that names what the goal names. See [ToggleCheck]; anything unclear is false.
+     */
+    private fun toggleConfirmed(tapped: UiElement?, old: ScreenSnapshot?, new: ScreenSnapshot?): Boolean {
+        if (tapped == null || old == null || new == null) return false
+        val switch = if (tapped.checkable) tapped else old.elements.filter {
+            it.checkable && tapped.bounds.contains(it.bounds.centerX(), it.bounds.centerY())
+        }.singleOrNull() ?: return false
+        val now = new.elements.filter {
+            it.checkable && it.role == switch.role && it.viewId == switch.viewId &&
+                Math.abs(it.bounds.centerX() - switch.bounds.centerX()) < 24 && Math.abs(it.bounds.centerY() - switch.bounds.centerY()) < 24
+        }.singleOrNull() ?: return false
+        val rowText = old.elements.filter {
+            it.bounds.height() < it.screenH / 4 && it.bounds.top < switch.bounds.bottom && it.bounds.bottom > switch.bounds.top
+        }.joinToString(" ") { it.label }
+        return ToggleCheck.confirms(goal, switch.checked, now.checked, rowText)
     }
 
     /** Two transcripts of the same command: equal apart from case, punctuation and small slips. */
@@ -402,7 +430,7 @@ class Agent(
             Log.i(TAG, "settle: idle ${t1 - t0}ms, reads ${host.now() - t1}ms x1 (quiet)")
             return prev
         }
-        while (host.now() - start < 2000 && !executor.stopped.get()) {
+        while (host.now() - start < (if (prev.contains("loading", ignoreCase = true)) 3000 else 2000) && !executor.stopped.get()) {
             Thread.sleep(70)
             val cur = executor.run(Action.Read).message
             reads++
@@ -415,7 +443,9 @@ class Agent(
             // Near-identical counts as stable: carousels and timers tick forever on many screens.
             val stable = (!blank && (cur == prev || nearlySame(prev, cur))) || sameReads >= 2
             val changedOrWaitedEnough = cur != before || host.now() - start > 900
-            if (stable && changedOrWaitedEnough) { why = "stable"; prev = cur; break }
+            // "Loading…" holds still too: a page that is still filling in isn't settled yet.
+            val loading = snap != null && snap.elements.any { it.label.contains("loading", ignoreCase = true) }
+            if (stable && changedOrWaitedEnough && !(loading && host.now() - start < 3000)) { why = "stable"; prev = cur; break }
             if (!stable && reads == 6) Log.i(TAG, "settle: unstable diff ${firstDiff(prev, cur)}")
             prev = cur
         }
@@ -474,7 +504,7 @@ class Agent(
         json ?: return emptyList()
         val arr = json.optJSONArray("actions")
         val lines = if (arr != null) (0 until arr.length()).map { arr.optString(it) } else listOf(json.optString("action"))
-        val clean = lines.map { it.trim() }.filter { it.isNotEmpty() }.take(4)
+        val clean = lines.flatMap { Action.splitFused(it.trim()) }.filter { it.isNotEmpty() }.take(5)
         // fail/ask only count on their own. A "done" may close a list of actions: it's a claim
         // about the screen after them, which is checked there (see runLoop). Anything else
         // terminal after an action is dropped and decided again on the next screen.

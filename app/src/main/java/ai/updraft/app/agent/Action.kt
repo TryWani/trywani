@@ -26,6 +26,16 @@ sealed interface Action {
     companion object {
         private val GLOBALS = setOf("back", "home", "recents", "notifications", "quicksettings")
 
+        private val FUSED_DONE = Regex("""^((?!type\b)[a-z]+(?:\s+-?\d+(?:\.\d+)?)+)\s+(done(?:\s.*)?)$""", RegexOption.IGNORE_CASE)
+
+        /**
+         * "tap 6 done Dark mode is off": an action and its closing claim written as one line
+         * (it happens). Split into ["tap 6", "done Dark mode is off"]; anything else is as is.
+         * Only for number-only actions, so typing the word "done" is never split.
+         */
+        fun splitFused(line: String): List<String> =
+            FUSED_DONE.matchEntire(line.trim())?.let { listOf(it.groupValues[1], it.groupValues[2]) } ?: listOf(line)
+
         /**
          * Parses one command line, e.g. `tap 14`, `type 3 hello`, `scroll down`, `open YouTube`.
          * Throws [IllegalArgumentException] with a readable message on bad input.

@@ -44,6 +44,7 @@ class Instant(private val service: AccessibilityService, private val executor: E
             )
             is Plan.Torch -> torch(plan.on)
             is Plan.Volume -> volume(plan.change)
+            is Plan.Brightness -> brightness(plan)
             is Plan.Global -> global(plan.name)
             is Plan.Timer -> start(
                 Intent(AlarmClock.ACTION_SET_TIMER)
@@ -250,6 +251,75 @@ class Instant(private val service: AccessibilityService, private val executor: E
                 FastPath.VolumeChange.MAX -> "Volume at max"
             },
         )
+    }
+
+    /**
+     * Sets screen brightness. With "Modify system settings" allowed, straight through Settings
+     * (invisible, instant). Otherwise through the brightness slider in Quick Settings, which
+     * any accessibility service can move: ~0.5 s instead of a 6-step walk through Settings.
+     */
+    private fun brightness(plan: Plan.Brightness): ActionResult {
+        val said = when (plan.percent) {
+            100 -> "Brightness at max"
+            0 -> "Brightness at minimum"
+            null -> if (plan.up) "Brighter" else "Dimmer"
+            else -> "Brightness at ${plan.percent}%"
+        }
+        if (Settings.System.canWrite(service)) {
+            val cr = service.contentResolver
+            val now = Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS, 128)
+            val target = plan.percent?.let { it * 255 / 100 } ?: (now + if (plan.up) 64 else -64)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(cr, Settings.System.SCREEN_BRIGHTNESS, target.coerceIn(1, 255))
+            return ActionResult.ok(said)
+        }
+        if (!service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)) return ActionResult.fail("Quick Settings didn't open")
+        try {
+            val started = System.currentTimeMillis()
+            var askedAgain = false
+            while (System.currentTimeMillis() - started < 3000) {
+                Thread.sleep(120)
+                val slider = brightnessSlider()
+                if (slider == null) {
+                    // The first swipe may only open notifications; a second one shows the slider.
+                    if (!askedAgain && System.currentTimeMillis() - started > 900) {
+                        askedAgain = true
+                        service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
+                    }
+                    continue
+                }
+                val r = slider.rangeInfo ?: continue
+                val span = r.max - r.min
+                val value = plan.percent?.let { r.min + span * it / 100f }
+                    ?: (r.current + span * (if (plan.up) 0.25f else -0.25f)).coerceIn(r.min, r.max)
+                val args = android.os.Bundle().apply {
+                    putFloat(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, value)
+                }
+                val ok = slider.performAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id, args)
+                return if (ok) ActionResult.ok(said) else ActionResult.fail("the brightness slider didn't move")
+            }
+            return ActionResult.fail("no brightness slider in Quick Settings")
+        } finally {
+            Thread.sleep(150)
+            if (android.os.Build.VERSION.SDK_INT >= 31) service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
+            else service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        }
+    }
+
+    private fun brightnessSlider(): android.view.accessibility.AccessibilityNodeInfo? {
+        for (w in service.windows) {
+            val root = w.root ?: continue
+            val queue = ArrayDeque(listOf(root))
+            while (queue.isNotEmpty()) {
+                val n = queue.removeFirst()
+                if (n.rangeInfo != null) {
+                    val words = "${n.contentDescription ?: ""} ${n.text ?: ""} ${n.viewIdResourceName ?: ""}".lowercase()
+                    if ("bright" in words || "slider" in words && n.packageName == "com.android.systemui") return n
+                }
+                for (i in 0 until n.childCount) n.getChild(i)?.let(queue::addLast)
+            }
+        }
+        return null
     }
 
     private fun global(name: String): ActionResult {
