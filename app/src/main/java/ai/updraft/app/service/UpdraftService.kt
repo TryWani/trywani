@@ -220,6 +220,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val asked = if (speak || spoken != null || live != null) "voice" else "typed"
         // Fast path: "open YouTube", "new tab", "torch on" need no model at all.
         var fast = if (spoken == null) FastPath.plan(goal) else null
+        // "Open settings and tap battery": the agent opens the Battery page directly, so
+        // opening Settings first (seconds on a cold start) is wasted.
+        if (fast is FastPath.Plan.OpenApp && fast.rest != null && ai.updraft.app.agent.Planner.localLink(goal) != null) fast = null
         // Learned shortcut: done this kind of task before? Replay it with no model calls.
         val replayed = ArrayList<Shortcuts.Step>()
         var startApp: String? = (fast as? FastPath.Plan.OpenApp)?.app

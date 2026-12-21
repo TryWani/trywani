@@ -125,8 +125,9 @@ class Planner(private val model: ModelClient, private val trace: ((String) -> Un
         private val LOCAL_LINKS = listOf(
             w("dark (?:mode|theme)|night mode|light (?:mode|theme)|modo oscuro|tema oscuro") to "android.settings.DARK_THEME_SETTINGS",
             w("night light|eye comfort|blue light") to "android.settings.NIGHT_DISPLAY_SETTINGS",
-            w("battery saver|power sav(?:ing|er)|low power mode|ahorro de (?:bater[ií]a|energ[ií]a)") to "android.settings.BATTERY_SAVER_SETTINGS",
-            w("battery|bater[ií]a") to "android.intent.action.POWER_USAGE_SUMMARY",
+            // Battery saver too: its own page crashed Settings on a stock emulator image, and the
+            // main Battery page links to it on every phone.
+            w("battery|bater[ií]a|power sav(?:ing|er)|low power mode") to "android.intent.action.POWER_USAGE_SUMMARY",
             w("wi-?fi|wireless") to "android.settings.WIFI_SETTINGS",
             w("bluetooth") to "android.settings.BLUETOOTH_SETTINGS",
             w("airplane mode|aeroplane mode|flight mode|modo avi[oó]n") to "android.settings.AIRPLANE_MODE_SETTINGS",

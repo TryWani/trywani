@@ -36,7 +36,7 @@ class PlannerTest {
     @Test fun `plain settings requests open their page without the model`() {
         assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("turn on dark mode"))
         assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("Turn off dark theme."))
-        assertEquals("android.settings.BATTERY_SAVER_SETTINGS", Planner.localLink("turn on battery saver"))
+        assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("turn on battery saver"))
         assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("open settings and tap battery"))
         assertEquals("android.settings.WIFI_SETTINGS", Planner.localLink("open wifi settings"))
         assertEquals("android.settings.DISPLAY_SETTINGS", Planner.localLink("set the screen brightness to maximum"))
