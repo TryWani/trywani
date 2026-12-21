@@ -13,7 +13,7 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * A click-through layer drawn above every app with Updraft's cursor, showing what it touches.
+ * A click-through layer drawn above every app with Wani's cursor, showing what it touches.
  * Must be used from the main thread.
  */
 class HighlightOverlay(private val service: AccessibilityService) {
@@ -49,12 +49,12 @@ class HighlightOverlay(private val service: AccessibilityService) {
     }
 
     /**
-     * Updraft's cursor: the logo as a pointer that glides to each target, then ripples orange
+     * Wani's cursor: the mascot as a pointer that glides to each target, then ripples orange
      * where it touches. One moving pointer is easier to follow than boxes flashing around.
      */
     private class TargetView(context: Context) : View(context) {
         private val density = resources.displayMetrics.density
-        private val size = 34 * density
+        private val size = 30 * density
         private val ripple = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Brand.THERMAL }
         private val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Brand.INK }
         private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -101,7 +101,7 @@ class HighlightOverlay(private val service: AccessibilityService) {
                 override fun onAnimationEnd(a: android.animation.Animator) { tap.start() }
             })
             move.start()
-            // The cursor stays while Updraft works; it fades away once things go quiet.
+            // The cursor stays while Wani works; it fades away once things go quiet.
             removeCallbacks(hide)
             postDelayed(hide, 4000)
         }
@@ -115,7 +115,6 @@ class HighlightOverlay(private val service: AccessibilityService) {
             }
             canvas.save()
             canvas.translate(x, y)
-            canvas.rotate(-28f)
             Brand.drawPointer(canvas, size)
             canvas.restore()
             if (label.isNotEmpty()) {

@@ -17,7 +17,7 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * Always-on floating bubble on the right edge. Say "Hey Updraft" or tap it to talk; while a
+ * Always-on floating bubble on the right edge. Say "Hey Wani" or tap it to talk; while a
  * task runs, tapping it stops the task. Drag vertically to move it.
  * All methods must be called on the main thread.
  */
@@ -41,7 +41,7 @@ class MicBubble(
     fun attach() {
         if (view != null) return
         val v = BubbleView(service)
-        val size = (64 * dp).toInt()
+        val size = (68 * dp).toInt()
         params = WindowManager.LayoutParams(
             size, size,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -71,7 +71,7 @@ class MicBubble(
                 else -> false
             }
         }
-        v.contentDescription = "Updraft: tap to talk"
+        v.contentDescription = "Wani: tap to talk"
         wm.addView(v, params)
         view = v
     }
@@ -99,9 +99,9 @@ class MicBubble(
         view?.let {
             it.state = state
             it.contentDescription = when (state) {
-                State.IDLE -> "Updraft: tap to talk"
-                State.LISTENING -> "Updraft is listening"
-                State.WORKING -> "Stop Updraft"
+                State.IDLE -> "Wani: tap to talk"
+                State.LISTENING -> "Wani is listening"
+                State.WORKING -> "Stop Wani"
             }
             it.invalidate()
         }
@@ -129,32 +129,45 @@ class MicBubble(
         override fun onAttachedToWindow() { super.onAttachedToWindow(); spinner.start() }
         override fun onDetachedFromWindow() { spinner.cancel(); super.onDetachedFromWindow() }
 
+        private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(0x66, 0x40, 0x18, 0x00)
+            maskFilter = android.graphics.BlurMaskFilter(5 * dp, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        }
+        init { setLayerType(LAYER_TYPE_SOFTWARE, null) }
+
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val r = width / 2f - 6 * dp
+            val r = width / 2f - 8 * dp
             when (state) {
                 State.IDLE -> {
-                    fill.color = Brand.INK_GLASS
+                    // The app icon as an orb: thermal gradient, arcs and the mascot.
+                    canvas.drawCircle(cx, cy + 2 * dp, r, shadow)
+                    fill.shader = Brand.thermalShader(cx - r, cy - r, cx + r * 0.3f, cy + r)
                     canvas.drawCircle(cx, cy, r, fill)
-                    Brand.drawLogo(canvas, cx, cy, r * 1.15f)
+                    fill.shader = null
+                    Brand.drawIcon(canvas, cx, cy + r * 0.04f, r * 1.75f, tile = false)
                 }
                 State.LISTENING -> {
                     // Thermal = "I'm listening"; the halo and bars follow your voice.
-                    fill.color = Color.argb(70, 0xFF, 0x6A, 0x3D)
-                    canvas.drawCircle(cx, cy, r * (0.82f + 0.18f * level), fill)
-                    fill.color = Brand.THERMAL
+                    fill.color = Color.argb(80, 0xFF, 0x6A, 0x14)
+                    canvas.drawCircle(cx, cy, r * (0.86f + 0.16f * level), fill)
+                    canvas.drawCircle(cx, cy + 2 * dp, r * 0.8f, shadow)
+                    fill.shader = Brand.thermalShader(cx - r, cy - r, cx + r * 0.3f, cy + r)
                     canvas.drawCircle(cx, cy, r * 0.8f, fill)
+                    fill.shader = null
                     drawWave(canvas, cx, cy)
                 }
                 State.WORKING -> {
+                    canvas.drawCircle(cx, cy + 2 * dp, r, shadow)
                     fill.color = Brand.INK_GLASS
                     canvas.drawCircle(cx, cy, r, fill)
-                    ring.color = Brand.THERMAL
-                    canvas.drawArc(RectF(cx - r + 3 * dp, cy - r + 3 * dp, cx + r - 3 * dp, cy + r - 3 * dp), spin, 100f, false, ring)
+                    ring.shader = Brand.thermalShader(cx - r, cy - r, cx + r, cy + r)
+                    ring.strokeCap = Paint.Cap.ROUND
+                    canvas.drawArc(RectF(cx - r + 4 * dp, cy - r + 4 * dp, cx + r - 4 * dp, cy + r - 4 * dp), spin, 110f, false, ring)
                     fill.color = Brand.CLOUD // stop square
-                    val s = 8 * dp
-                    canvas.drawRoundRect(RectF(cx - s, cy - s, cx + s, cy + s), 3 * dp, 3 * dp, fill)
+                    val s = 7 * dp
+                    canvas.drawRoundRect(RectF(cx - s, cy - s, cx + s, cy + s), 2.5f * dp, 2.5f * dp, fill)
                 }
             }
         }

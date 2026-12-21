@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Updraft</string>
-    <string name="a11y_description">Updraft reads what is on your screen and taps, types and scrolls for you when you ask it to. Hold Volume Down to stop it at any time. Screen content is only used for the task you asked for.</string>
+    <string name="app_name">Wani</string>
+    <string name="a11y_description">Wani reads what is on your screen and taps, types and scrolls for you when you ask it to. Hold Volume Down to stop it at any time. Screen content is only used for the task you asked for.</string>
 </resources>

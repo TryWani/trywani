@@ -19,7 +19,7 @@ interface AgentHost {
     fun confirm(question: String): Boolean
     /** Short progress line shown on screen. */
     fun status(text: String)
-    /** JPEG of the current screen without Updraft's own overlays, or null if unavailable. */
+    /** JPEG of the current screen without Wani's own overlays, or null if unavailable. */
     fun screenshot(): ByteArray?
     /** The spoken goal, once the model has heard it. */
     fun heard(text: String) = Unit
@@ -418,7 +418,7 @@ class Agent(
         """.trimIndent()
 
         val SYSTEM_PROMPT = """
-            You are Updraft, an assistant that operates an Android phone for the user.
+            You are Wani, an assistant that operates an Android phone for the user.
             Each turn you see the GOAL, what you have DONE SO FAR, and the SCREEN NOW as a numbered list:
               [index] Role "label" #view-id @x,y {flags}
             @x,y is the element's centre in 0-1000 screen coordinates (x across, y down) - the
@@ -431,7 +431,7 @@ class Agent(
             every target on SCREEN NOW (e.g. ["type 2 hello", "tap 5"]). After anything that opens a new
             screen, stop the list - you'll see the new screen next turn. done/fail/ask must be alone.
             If the GOAL comes as AUDIO, add "heard": "<exactly what was said, in the speaker's language>"
-            to your JSON and act on it. "Hey Updraft" is just the wake word - leave it out of "heard".
+            to your JSON and act on it. "Hey Wani" is just the wake word - leave it out of "heard".
             If there is no clear speech (or only the wake word), reply {"heard": "", "actions": ["fail"]}.
             Never guess words that weren't said.
             Not every GOAL is a phone task: for greetings, chit-chat or questions you can answer

@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Logo A "Lift" (docs/brand/brand-board.html), scaled into the adaptive-icon safe zone. -->
+<!-- Arcs + mascot from updraft-icon-orange.svg (512 units), scaled into the adaptive-icon safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="0.56" android:scaleY="0.56" android:translateX="26" android:translateY="26">
-        <path android:pathData="M50,16 L73,66 Q50,55 27,66 Z"
-            android:fillColor="#F6F5F1" android:strokeColor="#F6F5F1"
-            android:strokeWidth="7" android:strokeLineJoin="round" />
-        <path android:pathData="M26,82 Q50,70 74,82"
-            android:strokeColor="#FF6A3D" android:strokeWidth="8" android:strokeLineCap="round" />
+    <group android:scaleX="0.138" android:scaleY="0.138" android:translateX="18.7" android:translateY="18">
+        <path android:pathData="M141.3,388.3 A140,140 0 0,0 370.7,388.3"
+            android:strokeColor="#FFFFFFFF" android:strokeAlpha="0.45"
+            android:strokeWidth="18" android:strokeLineCap="round" />
+        <path android:pathData="M174.1,365.4 A100,100 0 0,0 337.9,365.4"
+            android:strokeColor="#FFFFFFFF" android:strokeWidth="18" android:strokeLineCap="round" />
+        <group android:translateX="256" android:translateY="72" android:rotation="23.07"
+            android:scaleX="1.4" android:scaleY="1.4">
+            <path android:pathData="M0,0 L0,172 L40,135 L64,188 L91,176 L68,124 L122,124 Z" android:fillColor="#FFFFFFFF"
+                android:strokeColor="#FFFFFFFF" android:strokeWidth="12" android:strokeLineJoin="round" />
+            <group>
+                <clip-path android:pathData="M-20,-47 L240,564 L600,564 L600,-47 Z" />
+                <path android:pathData="M0,0 L0,172 L40,135 L64,188 L91,176 L68,124 L122,124 Z" android:fillColor="#FFFFE2CC"
+                    android:strokeColor="#FFFFE2CC" android:strokeWidth="12" android:strokeLineJoin="round" />
+            </group>
+            <path android:pathData="M17,98.3 a7.5,9.5 0 1,0 15,0 a7.5,9.5 0 1,0 -15,0 Z" android:fillColor="#FF151413" />
+            <path android:pathData="M46.4,85.7 a7.5,9.5 0 1,0 15,0 a7.5,9.5 0 1,0 -15,0 Z" android:fillColor="#FF151413" />
+            <path android:pathData="M23.1,94 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0 Z" android:fillColor="#FFFFFFFF" />
+            <path android:pathData="M52.5,81.4 a2.4,2.4 0 1,0 4.8,0 a2.4,2.4 0 1,0 -4.8,0 Z" android:fillColor="#FFFFFFFF" />
+        </group>
     </group>
 </vector>

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Says a phrase into the always-on mic loop (Windows TTS -> 16 kHz WAV -> app), e.g.
-#   scripts/hear.sh "Hey Updraft, open YouTube"
+#   scripts/hear.sh "Hey Wani, open YouTube"
 # Tests wake word + command capture end to end. Debug builds only. Windows host.
 set -euo pipefail
 export MSYS_NO_PATHCONV=1 # keep /data/... paths as-is on Git Bash
