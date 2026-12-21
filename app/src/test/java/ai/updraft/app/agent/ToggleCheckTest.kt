@@ -27,4 +27,10 @@ class ToggleCheckTest {
         assertFalse(ToggleCheck.confirms("turn off bluetooth", wasOn = true, isOn = false, rowText = "Airplane mode"))
         assertFalse(ToggleCheck.confirms("open dark mode", wasOn = true, isOn = false, rowText = "Use Dark theme"))
     }
+
+    @Test fun simpleToggleOnly() {
+        assertTrue(ToggleCheck.simple("turn off wifi"))
+        assertFalse(ToggleCheck.simple("turn off wifi and open maps"))
+        assertFalse(ToggleCheck.simple("open wifi settings"))
+    }
 }

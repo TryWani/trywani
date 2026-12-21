@@ -14,6 +14,11 @@ object ToggleCheck {
         "activate", "deactivate", "and", "for", "phone", "kar", "karo", "kardo", "do", "el", "la", "los", "las", "modo",
     )
 
+    private val MORE = Regex("""[,;]|\b(?:and|then|after|also|aur|phir|y|luego|después)\b""")
+
+    /** One thing to switch, nothing after it ("turn off wifi", not "turn off wifi and open maps"). */
+    fun simple(goal: String): Boolean = wanted(goal) != null && !MORE.containsMatchIn(goal.lowercase())
+
     /** true = the request wants it on, false = off, null = can't tell (both or neither). */
     fun wanted(goal: String): Boolean? {
         val g = goal.lowercase()

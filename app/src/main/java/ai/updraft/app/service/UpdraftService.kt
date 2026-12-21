@@ -224,6 +224,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         // opening Settings first (seconds on a cold start) is wasted.
         if (fast is FastPath.Plan.OpenApp && fast.rest != null && ai.updraft.app.agent.Planner.localLink(goal) != null) fast = null
         // Learned shortcut: done this kind of task before? Replay it with no model calls.
+        /** Something already brought up the right screen; the agent carries on from there. */
+        var prepared = false
         val replayed = ArrayList<Shortcuts.Step>()
         var startApp: String? = (fast as? FastPath.Plan.OpenApp)?.app
         val known = if (spoken == null && fast?.rest != null || spoken == null && fast == null) shortcuts.match(goal) else null
@@ -246,12 +248,14 @@ class UpdraftService : AccessibilityService(), AgentHost {
             }
             // The screen looked different this time: the agent finishes from here and re-teaches it.
             replayed += r.steps
+            prepared = r.steps.isNotEmpty()
             startApp = known.shortcut.startApp
             fast = null
         }
         if (fast != null) {
             main.post { island.working("On it…") }
             val done = Instant(this, executor).run(fast, waitUntilShown = fast.rest != null)
+            prepared = done.ok
             Log.i(TAG, "fast path $fast: ${done.message} (${SystemClock.elapsedRealtime() - started}ms)")
             if (done.ok && fast.rest == null) {
                 busy.set(false)
@@ -270,7 +274,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         main.post { island.working("Thinking…"); overlay.begin() }
         val agent = Agent(model, executor, this, trace = traceWriter(goal))
         val result = try {
-            agent.run(goal, spoken).also { r ->
+            agent.run(goal, spoken, prepared = prepared).also { r ->
                 // Remember what worked, so next time it's a shortcut.
                 if (r.ok && agent.goal.isNotBlank()) shortcuts.learn(agent.goal, startApp, replayed + agent.recorded, r.message)
             }

@@ -61,14 +61,16 @@ class Agent(
      *    audio inside the planning call instead would slow every voice task by ~1.5-3.5 s.
      *  - Without one, the first model call hears the audio and plans in the same round trip.
      */
-    fun run(goalText: String, spoken: ByteArray? = null): TaskResult {
+    /** [prepared]: an instant command or shortcut already brought up the right screen (e.g. the
+     *  SMS composer): no deep link at step 1, and no holding step 1 for the plan. */
+    fun run(goalText: String, spoken: ByteArray? = null, prepared: Boolean = false): TaskResult {
         val started = System.currentTimeMillis()
         spent.clear()
         spent["plan"] = 0
         spent["escalate"] = 0
         usedDeepLink = false
         try {
-            return runLoop(goalText, spoken)
+            return runLoop(goalText, spoken, prepared)
         } finally {
             // A deep link isn't an action a shortcut can replay: don't learn a half recipe.
             if (usedDeepLink) recorded.clear()
@@ -94,7 +96,7 @@ class Agent(
         try { return block() } finally { spent[what] = (spent[what] ?: 0) + System.currentTimeMillis() - t }
     }
 
-    private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
+    private fun runLoop(goalText: String, spoken: ByteArray?, prepared: Boolean): TaskResult {
         goal = goalText
         var audio = spoken
         // A good on-device transcript: plan from it now, and let the model hear the audio in
@@ -143,16 +145,16 @@ class Agent(
             // steps take it once it has arrived. Never blocks for long, never fails the task.
             // A settings page we can tell from the words alone ("turn on dark mode") opens at once:
             // no need to hold step 1 for the plan just to learn the same link (~1.5-2.5 s).
-            val quickLink = if (step == 1 && audio == null) Planner.localLink(goal) else null
+            val quickLink = if (step == 1 && audio == null && !prepared) Planner.localLink(goal) else null
             pending?.let { p ->
-                plan = if (step == 1 && quickLink == null) timed("plan") { p.await(PLAN_WAIT_MS - (System.currentTimeMillis() - p.startedAt)) } else p.ready()
+                plan = if (step == 1 && quickLink == null && !prepared) timed("plan") { p.await(PLAN_WAIT_MS - (System.currentTimeMillis() - p.startedAt)) } else p.ready()
                 if (plan != null) Log.i(TAG, "plan attached at step $step")
                 if (p.done) pending = null
             }
             // A deep link skips the menus ("Battery" opens directly), but only before anything
             // else was done on screen.
             val link = quickLink ?: plan?.deepLink
-            if (step == 1 && link != null && audio == null && openDeepLink(link)) {
+            if (step == 1 && link != null && audio == null && !prepared && openDeepLink(link)) {
                 usedDeepLink = true
                 lastActionAt = host.now()
                 val after = timed("settle") { settleAfter(lastActionAt, before) }
@@ -345,6 +347,12 @@ class Agent(
             // The model said these actions finish the task: check that on the new screen now,
             // instead of a whole model turn just to say "done" (one call per task saved).
             val after = screen
+            // A plain "turn X off" whose one tap flipped X's switch off: finished, even if the
+            // model didn't say so (that cost a whole extra turn just to say "done").
+            if (expectDone == null && !batchFailed && ToggleCheck.simple(goal) && toggleConfirmed(tappedOnly, shownBefore, executor.snapshot)) {
+                Log.i(TAG, "done: the switch shows it, no more steps needed")
+                return TaskResult(true, say.ifEmpty { "Done." }, step)
+            }
             if (expectDone != null && !batchFailed && !brokeOff && after != null && after != before) {
                 val claim = expectDone.ifEmpty { say.ifEmpty { "Done." } }
                 // "Turn off dark mode" + one tap on a switch that now reads off: the screen says
