@@ -46,8 +46,8 @@ object SafetyGate {
         Regex("(^|[^\\p{L}])${Regex.escape(it)}([^\\p{L}]|$)", RegexOption.IGNORE_CASE)
     }
 
-    private val CANCEL_WORD = Regex(
-        """(^|[^\p{L}])(cancel|deny|don'?t allow|not now|back|no thanks|reject|decline)([^\p{L}]|$)""",
+    private val CANCEL_PHRASE = Regex(
+        """^(cancel|deny|don'?t allow|do not allow|never allow|not now|back|no thanks|reject|decline)$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -131,7 +131,7 @@ object SafetyGate {
         }
 
         // System permission prompts and package installers: confirm anything except explicit deny/cancel.
-        if (target != null && target.packageName in PERMISSION_PACKAGES && !CANCEL_WORD.containsMatchIn(label)) {
+        if (target != null && target.packageName in PERMISSION_PACKAGES && !CANCEL_PHRASE.matches(label)) {
             return if (label.isNotEmpty()) "Tap “${label.take(40)}”?" else "Do this step?"
         }
 
@@ -139,7 +139,7 @@ object SafetyGate {
         val isButton = target?.role in setOf("Button", "ImageButton")
         val labelHit = parts.any { part ->
             val isCommand = isButton || (part.split(Regex("\\s+")).size <= 4 && !CONTACT_PICKER_ROW.matches(part))
-            isCommand && WORD.any { it.containsMatchIn(part) }
+            isCommand && !CANCEL_PHRASE.matches(part) && WORD.any { it.containsMatchIn(part) }
         }
 
         val viewIdName = target?.viewId?.substringAfter(":id/").orEmpty()

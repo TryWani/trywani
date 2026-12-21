@@ -71,6 +71,7 @@ class SafetyGateTest {
         assertNull(SafetyGate.reasonToConfirm(Action.Tap(0), el("Search", role = "ImageView", viewId = "com.example:id/search_bar"), modelSaysRisky = false))
         assertNotNull(SafetyGate.reasonToConfirm(Action.Tap(0), el("Continue", pkg = "com.google.android.permissioncontroller"), modelSaysRisky = false))
         assertNull(SafetyGate.reasonToConfirm(Action.Tap(0), el("Don't allow", pkg = "com.google.android.permissioncontroller"), modelSaysRisky = false))
+        assertNotNull(SafetyGate.reasonToConfirm(Action.Tap(0), el("Cancel order"), modelSaysRisky = false))
     }
 
     @Test fun `link allowlist and confirmation policy`() {
