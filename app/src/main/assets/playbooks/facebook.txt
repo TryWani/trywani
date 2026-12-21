@@ -1,0 +1,6 @@
+title: Facebook
+names: facebook, fb
+packages: com.facebook.katana
+- Search: magnifier at the top; messages open the separate Messenger app.
+- Posting: the "What's on your mind?" box at the top of the feed; never post without the user's OK.
+- Dismiss "Turn on contact upload"/notification prompts with "Not now".

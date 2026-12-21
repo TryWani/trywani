@@ -1,0 +1,6 @@
+title: Swiggy
+names: swiggy, instamart
+packages: in.swiggy.android
+- Food: the search bar at the top ("Search for ..."); search the restaurant or dish, open the restaurant, tap "ADD" on the item; a customisation sheet may open (size, extras) - pick, then "Add item"/"Continue".
+- "View Cart" bar appears at the bottom. Payment/"Place order" costs money: stop at the cart or payment screen and confirm with the user.
+- Instamart (groceries) is a separate tab/tile at the top.

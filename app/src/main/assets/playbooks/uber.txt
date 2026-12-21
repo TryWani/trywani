@@ -1,0 +1,6 @@
+title: Uber
+names: uber
+words: cab, taxi, ride
+packages: com.ubercab
+- "Where to?" box at the top; type the destination and tap the matching suggestion.
+- Then pick a ride type and the confirm button ("Choose <ride>"/"Confirm"). Booking costs money: stop and confirm with the user before the final request.

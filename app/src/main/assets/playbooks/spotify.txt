@@ -1,0 +1,6 @@
+title: Spotify
+names: spotify
+packages: com.spotify.music
+- Search: "Search" tab in the bottom bar, then the "What do you want to listen to?" box; tap the song/artist/playlist result.
+- On a playlist/album page the big green play button starts playback.
+- Free accounts may shuffle instead of playing the exact song; that's expected.

@@ -1,0 +1,7 @@
+title: Chrome
+names: chrome
+words: browser, website, google search
+packages: com.android.chrome
+- Address bar at the top ("Search or type URL"): type a URL or search and submit.
+- Tabs: the square tab-count button next to the address bar; menu: the three dots at the top right.
+- Dismiss "Sign in to Chrome"/"Turn on sync" with "No thanks"/"Use without an account".

@@ -1,0 +1,6 @@
+title: Outlook
+names: outlook, hotmail
+packages: com.microsoft.office.outlook
+- Search: magnifier in the bottom bar or top bar.
+- New mail: "New mail"/pencil button at the bottom right; fill "To", "Subject", body; send is the arrow at the top right.
+- Dismiss "Try Copilot"/feature tours with close or "Not now".

@@ -1,0 +1,5 @@
+title: PayPal
+names: paypal, pay pal
+packages: com.paypal.android.p2pmobile
+- "Send" (Send money) from the home screen; search the name, email or phone, enter the amount, review, then "Send".
+- Sending money needs the user's explicit OK; never enter passwords or codes.

@@ -1,0 +1,7 @@
+title: Google Keep
+names: google keep, keep notes
+words: note, notes, shopping list, checklist, list
+packages: com.google.android.keep
+- Notes are cards; tap one to open it. Search box at the top ("Search your notes").
+- New note: + / "New note" at the bottom right; checklist: "New list".
+- In a checklist, "+ List item" adds a row; type into the new empty item. Changes save automatically; go back to close.

@@ -1,0 +1,8 @@
+title: Google Maps
+names: google maps, maps
+words: map, directions, navigate, navigation
+packages: com.google.android.apps.maps
+- Search: "Search here" bar at the top; type the place and tap the matching suggestion.
+- Place card: "Directions" then "Start" for navigation; tabs pick car/walk/transit.
+- Deep links: geo:0,0?q=<place> (search), google.navigation:q=<place> (starts navigation right away).
+- Dismiss "Turn on location accuracy"/sign-in prompts with "No thanks"/"Skip" unless the goal needs them.

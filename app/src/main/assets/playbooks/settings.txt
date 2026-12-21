@@ -1,0 +1,9 @@
+title: Settings
+names: settings, setting
+words: wifi, wi fi, bluetooth, dark mode, brightness, battery, hotspot, airplane mode, ringtone, language, volume
+packages: com.android.settings
+- For anything not on the first page, use the search box at the top ("Search settings"; Samsung: the magnifier icon) instead of scrolling through menus.
+- Prefer the result/item whose title matches exactly: "Battery", not "Battery care", "Battery saver" or "Battery usage"; "Display", not "Display size". If a look-alike opened, go back and pick the exact one.
+- Stock Android/Pixel/Motorola: Network & internet, Connected devices, Display, Battery, Sound & vibration.
+- Samsung One UI groups items: "Connections" (Wi-Fi, Bluetooth, Airplane mode, Mobile hotspot), "Display" (Dark mode, brightness), "Battery" (sometimes under "Device care").
+- Toggles show on/off; check the state before tapping.

@@ -14,11 +14,21 @@ class GeminiClient(
     private val model: String = DEFAULT_MODEL,
     /** "minimal" | "low" | "medium" | "high", or null for the model default. Lower = faster. */
     private val thinkingLevel: String? = "minimal",
+    /** The stronger model for planning and rescue steps (see [strong]); null = none. */
+    private val strongModel: String? = null,
 ) : ModelClient, Transcriber {
     /** Set once the model tells us it doesn't accept our thinking level. */
     @Volatile private var thinkingUnsupported = false
 
     override val name: String get() = "gemini/$model"
+
+    /**
+     * Client for the strong model: plans tasks and rescues steps where the fast one is lost.
+     * Thinking helps here and costs well under a second on Flash-Lite. On a 429 it falls back
+     * to the fast models like every request, so a rate limit never makes a rescue fail.
+     */
+    fun strong(): GeminiClient? = strongModel?.takeIf { it.isNotBlank() && it != "off" }
+        ?.let { GeminiClient(apiKey, it, thinkingLevel = "medium") }
 
     override fun complete(system: String, user: String, imageJpeg: ByteArray?, audioWav: ByteArray?): String {
         val parts = JSONArray()
@@ -180,6 +190,14 @@ class GeminiClient(
          * on the free tier (Dec 2026), which is unusable for a live agent. Override in settings.
          */
         const val DEFAULT_MODEL = "gemini-flash-lite-latest"
+
+        /**
+         * Planner / rescue model (run with more thinking, see [strong]). Measured Dec 2026 on a
+         * free key: Flash-Lite with thinking planned well in ~1.4 s (always valid JSON); Flash
+         * took 25-50 s, Pro and the gemini-4 models were rate limited (no free quota) or 2-9 s.
+         * With a paid key a bigger model can be set in settings.
+         */
+        const val DEFAULT_STRONG_MODEL = "gemini-flash-lite-latest"
 
         private val HEAR_PROMPT = """
             You hear a short voice command spoken to "Updraft", a phone assistant, in India.

@@ -1,0 +1,7 @@
+title: YouTube
+names: youtube
+packages: com.google.android.youtube
+- Search: magnifier icon at the top right; type the query and tap a suggestion or submit; then tap a video title/thumbnail.
+- Ads: wait for "Skip" / "Skip ad" and tap it; don't tap the ad itself.
+- Dismiss "Try YouTube Premium"/"Not now" offers.
+- Deep link: https://www.youtube.com/results?search_query=<query>

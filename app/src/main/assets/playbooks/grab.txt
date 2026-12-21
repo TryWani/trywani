@@ -1,0 +1,5 @@
+title: Grab
+names: grab
+packages: com.grabtaxi.passenger
+- Home has tiles (Transport/Car, Food, Mart). For rides: tap Transport/Car, then "Where to?".
+- Food: Food tile, then the search bar. Booking or ordering costs money: confirm with the user first.

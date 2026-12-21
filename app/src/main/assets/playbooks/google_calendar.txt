@@ -1,0 +1,6 @@
+title: Google Calendar
+names: google calendar, calendar
+words: event, meeting, appointment, reminder
+packages: com.google.android.calendar
+- New event: the + button at the bottom right, then "Event"; set title ("Add title"), date and time, then "Save".
+- Search: magnifier at the top. Check the date/time fields carefully before saving.
