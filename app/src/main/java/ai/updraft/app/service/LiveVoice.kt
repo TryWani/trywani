@@ -16,6 +16,11 @@ import android.util.Log
  * through a single tool, so every action still goes through Updraft's screen reading, learned
  * shortcuts and safety confirmations. Instant commands never get here (the on-device path
  * is faster); if Live fails, the caller falls back to the classic path.
+ *
+ * Full duplex: the mic stays open while a reply plays, so the user can cut in ("no, the other
+ * Amit"). Whoever notices first, our [bargeIn] or the server's interrupted, silences the reply;
+ * audio of the cut reply still on its way is dropped, and its turnComplete isn't taken as the
+ * end of the next one. After a reply the session stays open a few seconds for a follow-up.
  */
 class LiveVoice(apiKey: String, private val host: Host, private val onDead: (LiveVoice) -> Unit = {}) : GeminiLive.Listener {
 
@@ -24,9 +29,11 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         fun runLiveTask(goal: String, done: (TaskResult) -> Unit)
         fun liveHeard(text: String)
         fun liveSaying(text: String)
-        /** Assistant audio is about to play: stop listening so we don't hear ourselves. */
+        /** Assistant audio is about to play: listen for the user talking over it (not to our own voice). */
         fun liveSpeaking()
-        /** The reply has been heard. [askedQuestion]: listen for an answer without the wake word. */
+        /** The server heard the user over the reply and stopped it: their words are the next turn. */
+        fun liveInterrupted()
+        /** The reply has been heard: listen a few seconds for a follow-up ([askedQuestion]: a bit longer). */
         fun liveTurnOver(askedQuestion: Boolean)
         /** Say [text] another way (Live closed before it could). */
         fun liveSayFallback(text: String)
@@ -38,6 +45,17 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     @Volatile private var fallback: (() -> Unit)? = null
     @Volatile private var answered = false
     @Volatile private var speechEndAt = 0L
+    /** Our reply is playing (from its first chunk until it was heard or cut off). */
+    @Volatile private var speaking = false
+    @Volatile private var speakingSince = 0L
+    /** The server is still sending the current reply (first audio until turnComplete). */
+    @Volatile private var generating = false
+    /** We cut the reply off before the server did: drop the rest of it as it arrives. */
+    @Volatile private var dropStale = false
+    @Volatile private var staleChunks = 0
+    /** The cut reply's turnComplete may still come; it isn't the end of the next reply. */
+    @Volatile private var swallowTurnEnd = false
+    @Volatile private var bargedAt = 0L
     private val saying = StringBuilder()
     @Volatile var finished = false
         private set
@@ -74,6 +92,16 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         live.endAudio()
         // Still connecting: the clock for an answer starts once the session is up.
         if (live.ready) main.postDelayed(watchdog, NO_ANSWER_MS) else waitingForReady = true
+    }
+
+    /** The user talked over the reply and we heard it first: silence now, drop the rest of it. */
+    fun bargeIn() {
+        if (!speaking) return
+        bargedAt = SystemClock.elapsedRealtime()
+        if (generating) { dropStale = true; staleChunks = 0; swallowTurnEnd = true }
+        Log.i(TAG, "live: reply cut off ${bargedAt - speakingSince}ms into playback${if (generating) ", still generating" else ""}")
+        speaking = false
+        out.stop()
     }
 
     /** Not needed after all (instant command, stop, new wake word): close without a sound. */
@@ -123,9 +151,31 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
 
     override fun onAudio(pcm24k: ByteArray) {
         if (finished) return
+        if (dropStale) { staleChunks++; return }
+        // New audio after a cut: the next reply has started.
+        swallowTurnEnd = false
+        generating = true
         if (!answered) firstAnswer("first audio")
-        if (!out.playing) host.liveSpeaking()
+        if (!speaking) {
+            speaking = true
+            speakingSince = SystemClock.elapsedRealtime()
+            bargedAt = 0
+            host.liveSpeaking()
+        }
         out.play(pcm24k)
+    }
+
+    override fun onInterrupted() {
+        val now = SystemClock.elapsedRealtime()
+        Log.i(TAG, "live: server interrupted the reply, " + if (bargedAt > 0) "${now - bargedAt}ms after our local barge-in ($staleChunks stale chunks dropped)" else "${now - speakingSince}ms into playback")
+        generating = false
+        dropStale = false
+        swallowTurnEnd = true
+        bargedAt = 0
+        if (!speaking) return
+        speaking = false
+        out.stop()
+        host.liveInterrupted()
     }
 
     override fun onHeard(text: String) { host.liveHeard(text.trim()) }
@@ -136,11 +186,18 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     }
 
     override fun onReplyDone() {
+        generating = false
+        if (swallowTurnEnd) {
+            Log.i(TAG, "live: end of the cut-off reply${if (dropStale) " ($staleChunks stale chunks dropped)" else ""}")
+            swallowTurnEnd = false
+            dropStale = false
+            bargedAt = 0
+            return
+        }
         val asked = saying.toString().trimEnd().endsWith("?")
         out.whenDone {
+            speaking = false
             host.liveTurnOver(asked)
-            // Not on the audio thread: abandon() releases the player that is calling us.
-            if (!asked) main.post { abandon() }
         }
     }
 

@@ -23,7 +23,9 @@ import java.util.concurrent.TimeUnit
  *  - 4-live / 3.8-live send turnComplete right after a toolCall: that is not the end of the
  *    spoken reply, which only comes after our toolResponse;
  *  - errors arrive as close code 1007 with the reason as text;
- *  - output audio is PCM16 mono at 24 kHz.
+ *  - output audio is PCM16 mono at 24 kHz;
+ *  - when its voice activity detection hears the user over a reply, it stops generating and
+ *    sends serverContent.interrupted; audio already sent to us is ours to drop.
  *
  * Callbacks run on OkHttp's thread; keep them short.
  */
@@ -43,6 +45,8 @@ class GeminiLive(
         fun onSaying(text: String)
         /** The model finished its spoken reply for this turn. */
         fun onReplyDone()
+        /** The server heard the user talk over its reply and stopped it (barge-in). */
+        fun onInterrupted()
         fun onClosed(error: String?)
     }
 
@@ -140,6 +144,7 @@ class GeminiLive(
             }
         }
         val content = msg.optJSONObject("serverContent") ?: return
+        if (content.optBoolean("interrupted")) listener.onInterrupted()
         content.optJSONObject("inputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let(listener::onHeard)
         content.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotBlank() }?.let(listener::onSaying)
         content.optJSONObject("modelTurn")?.optJSONArray("parts")?.let { parts ->

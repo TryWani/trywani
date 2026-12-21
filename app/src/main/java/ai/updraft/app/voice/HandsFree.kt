@@ -5,6 +5,8 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import org.json.JSONObject
 import org.vosk.LibVosk
@@ -27,7 +29,17 @@ import kotlin.math.abs
  *  - [Mode.COMMAND]: after the wake word (or a bubble tap, or a follow-up turn) we record until
  *    the speaker stops talking. The audio streams into on-device Moonshine as it arrives, so the
  *    text is ready the moment they stop; then [Listener.onCommand] gets clip + text.
- *  - [Mode.PAUSED]: audio is read and thrown away (while we speak, so we don't hear ourselves).
+ *  - [Mode.DUPLEX]: a conversation reply is playing. The mic stays open so the user can talk
+ *    over it: [BargeIn] tells their voice from our own echo, sends what may be the user to the
+ *    cloud, and on clear speech stops playback ([Listener.onBargeIn]) and starts a new command.
+ *  - [Mode.PAUSED]: audio is read and thrown away.
+ *
+ * Echo: the platform echo canceller is attached to our one VOICE_RECOGNITION stream (kept for
+ * every mode: it is what the wake word and speech-to-text were tuned on). We don't switch to
+ * VOICE_COMMUNICATION while replies play: that means tearing down and reopening the mic right
+ * when the user may start talking, and on some phones it changes audio routing and volume.
+ * Where the canceller is weak, [BargeIn] just needs a louder voice: it fails towards "keep
+ * talking", never towards hearing ourselves.
  *
  * Callbacks run on the mic thread; keep them short.
  */
@@ -54,16 +66,27 @@ class HandsFree(
         fun onLevel(level: Float)
         /** Every mic frame of a command (16 kHz), for streaming it to the cloud as it's spoken. */
         fun onFrame(pcm: ShortArray, count: Int) {}
+        /**
+         * The user talked over our reply ([reason]: "local VAD" or "server interrupted"): stop
+         * playing now; a new command follows. False: there is no conversation any more (it was
+         * stopped), so this isn't a turn: back to the wake word.
+         */
+        fun onBargeIn(reason: String): Boolean = false
         fun onError(message: String)
     }
 
-    enum class Mode { WAKE, COMMAND, PAUSED }
+    enum class Mode { WAKE, COMMAND, DUPLEX, PAUSED }
 
     @Volatile var mode = Mode.PAUSED
         private set
     @Volatile private var running = false
     @Volatile private var commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
     @Volatile private var pendingMode: Mode? = null
+    @Volatile private var pendingStrict = false
+    /** Waiting for the wake word while our text-to-speech talks: only a clear "Hey Updraft" counts. */
+    @Volatile private var strictWake = false
+    /** Live cut its reply short because it heard the user (handled on the mic thread). */
+    @Volatile private var serverBarge = false
     private var thread: Thread? = null
 
     val isRunning: Boolean get() = running
@@ -103,10 +126,17 @@ class HandsFree(
     fun listenNow() { commandTimeoutMs = FIRST_TURN_TIMEOUT_MS; pendingMode = Mode.COMMAND }
 
     /** After we answered: give the user a few seconds to follow up without the wake word. */
-    fun listenForFollowUp() { commandTimeoutMs = FOLLOW_UP_TIMEOUT_MS; pendingMode = Mode.COMMAND }
+    fun listenForFollowUp(timeoutMs: Int = FOLLOW_UP_TIMEOUT_MS) { commandTimeoutMs = timeoutMs; pendingMode = Mode.COMMAND }
 
-    fun waitForWakeWord() { pendingMode = Mode.WAKE }
+    /** [whileSpeaking]: our text-to-speech is talking, so its own words must not wake us. */
+    fun waitForWakeWord(whileSpeaking: Boolean = false) { pendingStrict = whileSpeaking; pendingMode = Mode.WAKE }
     fun pause() { pendingMode = Mode.PAUSED }
+
+    /** A conversation reply starts playing: keep listening, so the user can interrupt it. */
+    fun duplex() { pendingMode = Mode.DUPLEX }
+
+    /** The server heard the user over its reply and stopped it: treat it as a barge-in. */
+    fun interrupted() { serverBarge = true }
 
     // ---- the loop ----------------------------------------------------------
 
@@ -131,20 +161,29 @@ class HandsFree(
         }
         // The last ~1.5 s of audio while waiting for the wake word: the second-stage check
         // re-hears it before we commit.
+        // While a reply plays it holds what the user said before we were sure it was them.
         val ring = ShortArray(RATE * PREROLL_MS / 1000)
         var ringPos = 0
         var ringFilled = false
-        fun recentAudio(): ShortArray =
-            if (!ringFilled) ring.copyOf(ringPos) else ShortArray(ring.size) { ring[(ringPos + it) % ring.size] }
+        fun recentAudio(ms: Int = PREROLL_MS): ShortArray {
+            val len = minOf(if (ringFilled) ring.size else ringPos, RATE * ms / 1000)
+            return ShortArray(len) { ring[(ringPos - len + it + ring.size) % ring.size] }
+        }
         // Wake fired, second stage still checking: we already record, but stay silent until it passes.
         var wakeCheck: Future<Boolean>? = null
         var wakeCheckMs = 0
+        var wakeCheckStrict = false
         val min = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val rec = AudioRecord(
             MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE,
             AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(min, FRAME * 2) * 4,
         )
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone unavailable" }
+        // Echo cancelling on all the time (with nothing playing it changes nothing). Noise
+        // suppression only while we talk: it can clip word onsets the wake word needs.
+        val aec = if (AcousticEchoCanceler.isAvailable()) runCatching { AcousticEchoCanceler.create(rec.audioSessionId)?.apply { setEnabled(true) } }.getOrNull() else null
+        val ns = if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(rec.audioSessionId)?.apply { setEnabled(false) } }.getOrNull() else null
+        Log.i(TAG, "echo canceller ${if (aec != null) "on (${aec.enabled})" else "unavailable"}, noise suppressor ${if (ns != null) "ready" else "unavailable"}")
         rec.startRecording()
         Log.i(TAG, "hands-free on (say \"Hey Updraft\")")
         if (pendingMode == null && mode == Mode.PAUSED) pendingMode = Mode.WAKE
@@ -158,18 +197,55 @@ class HandsFree(
         var quietMs = 0
         var commandMs = 0
         var vadQuietMs = 0
+        // Start of a command that isn't counted as speech (the wake word's tail and our "ding").
+        var skipMs = WAKE_TAIL_MS
+        var duplex = BargeIn.State()
+        var duplexLoudest = 0
+
+        fun record(pcm: ShortArray, count: Int) {
+            for (i in 0 until count) { command.write(pcm[i].toInt() and 0xFF); command.write(pcm[i].toInt() shr 8 and 0xFF) }
+        }
+
+        // The user talks over our reply: stop it and record them as the next command, starting
+        // from just before we were sure (the ring), so their first word isn't lost.
+        fun bargeIn(reason: String, peak: Int) {
+            Log.i(TAG, "barge-in ($reason): ${duplex.playedMs}ms into the reply, user loud ${duplex.loudMs}ms, peak $peak, threshold ${duplex.threshold.toInt()}, echo ${duplex.echo.toInt()}")
+            serverBarge = false
+            runCatching { ns?.setEnabled(false) }
+            if (!listener.onBargeIn(reason)) {
+                Log.i(TAG, "barge-in ignored: no conversation open")
+                mode = Mode.WAKE
+                wake.reset()
+                return
+            }
+            beginCommand()
+            mode = Mode.COMMAND
+            commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
+            command.reset(); quietMs = 0; commandMs = 0; vadQuietMs = 0
+            heardSpeech = true; loudFrames = duplex.loudMs / FRAME_MS; skipMs = 0
+            val earlier = recentAudio(BARGE_PREROLL_MS)
+            record(earlier, earlier.size)
+            stt.feed(earlier, earlier.size)
+            // Usually Live has heard it already (we started sending at the first loud frames).
+            if (!duplex.sending) listener.onFrame(earlier, earlier.size)
+        }
 
         try {
             while (running) {
                 pendingMode?.let { next ->
                     pendingMode = null
                     if (mode == Mode.COMMAND) stt.cancel()
+                    if (mode == Mode.DUPLEX) Log.i(TAG, "reply over, no barge-in: played ${duplex.playedMs}ms, echo ${duplex.echo.toInt()}, loudest $duplexLoudest, threshold ${duplex.threshold.toInt()}")
                     wakeCheck = null
                     mode = next
+                    strictWake = next == Mode.WAKE && pendingStrict
+                    serverBarge = false
+                    duplex = BargeIn.State(echo = noise); duplexLoudest = 0
+                    runCatching { ns?.setEnabled(next == Mode.DUPLEX || strictWake) }
                     wake.reset()
                     if (next == Mode.COMMAND) beginCommand()
-                    command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0
-                    Log.i(TAG, "mode → $next")
+                    command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0; skipMs = WAKE_TAIL_MS
+                    Log.i(TAG, "mode → $next${if (strictWake) " (while speaking)" else ""}")
                 }
                 var n = rec.read(frame, 0, FRAME)
                 if (n <= 0) continue
@@ -184,6 +260,19 @@ class HandsFree(
 
                 when (mode) {
                     Mode.PAUSED -> Unit
+                    Mode.DUPLEX -> {
+                        for (i in 0 until n) { ring[ringPos] = frame[i]; ringPos = (ringPos + 1) % ring.size; if (ringPos == 0) ringFilled = true }
+                        val was = duplex
+                        duplex = BargeIn.step(duplex, peak, noise)
+                        duplexLoudest = maxOf(duplexLoudest, peak)
+                        if (duplex.stop) bargeIn("local VAD", peak)
+                        else if (serverBarge) bargeIn("server interrupted", peak)
+                        else if (duplex.sending) {
+                            // Maybe the user: let Live hear it too, from a little before it got loud.
+                            if (!was.sending) recentAudio(SEND_PREROLL_MS).let { listener.onFrame(it, it.size) }
+                            else listener.onFrame(frame, n)
+                        }
+                    }
                     Mode.WAKE -> {
                         for (i in 0 until n) { ring[ringPos] = frame[i]; ringPos = (ringPos + 1) % ring.size; if (ringPos == 0) ringFilled = true }
                         val text = if (wake.acceptWaveForm(frame, n)) wake.result else wake.partialResult
@@ -192,20 +281,26 @@ class HandsFree(
                             lastWakeHeard = said
                             Log.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
                         }
-                        if (isWakePhrase(said)) {
-                            Log.i(TAG, "wake word: \"$said\" (peak $peak, noise ${noise.toInt()})")
+                        // While our voice plays: only the full "Hey Updraft", and only if stage 2 agrees.
+                        val strictMiss = strictWake && (!isFullWakePhrase(said) || !stt.ready)
+                        if (isWakePhrase(said) && strictMiss) {
+                            Log.i(TAG, "wake word ignored while speaking: \"$said\" (peak $peak)")
+                            wake.reset()
+                        } else if (isWakePhrase(said)) {
+                            Log.i(TAG, "wake word: \"$said\" (peak $peak, noise ${noise.toInt()})${if (strictWake) " while speaking" else ""}")
                             wake.reset()
                             // Stage 2 re-hears the last 1.5 s with the bigger model. Meanwhile we
                             // already record the command, so nothing said right after is lost.
                             wakeCheck = if (stt.ready) stt.verifyWake(recentAudio()) else null
                             wakeCheckMs = 0
+                            wakeCheckStrict = strictWake
                             ringPos = 0; ringFilled = false
                             beginCommand()
                             mode = Mode.COMMAND
                             commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
-                            command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0
+                            command.reset(); heardSpeech = false; loudFrames = 0; quietMs = 0; commandMs = 0; vadQuietMs = 0; skipMs = WAKE_TAIL_MS
                             if (wakeCheck == null) listener.onWake()
-                        } else if (peak < noise * 2) {
+                        } else if (peak < noise * 2 && !strictWake) { // our own voice isn't room noise
                             noise = noise * 0.95f + peak * 0.05f
                         }
                     }
@@ -219,9 +314,12 @@ class HandsFree(
 
                         wakeCheck?.let { check ->
                             wakeCheckMs += FRAME_MS
-                            if (!check.isDone && wakeCheckMs < WAKE_CHECK_MAX_MS) return@let
+                            if (!check.isDone && wakeCheckMs < if (wakeCheckStrict) STRICT_WAKE_CHECK_MAX_MS else WAKE_CHECK_MAX_MS) return@let
                             wakeCheck = null
-                            val passed = !check.isDone || runCatching { check.get() }.getOrDefault(true)
+                            // Normally a slow check is trusted; over our own voice only a clear yes counts.
+                            val passed = if (wakeCheckStrict) check.isDone && runCatching { check.get() }.getOrDefault(false)
+                                else !check.isDone || runCatching { check.get() }.getOrDefault(true)
+                            if (!passed) Log.i(TAG, "wake word rejected by the second check${if (wakeCheckStrict) " (while speaking)" else ""}")
                             if (passed) {
                                 listener.onWake()
                                 // Words said while the check ran are already recorded: send those too.
@@ -242,7 +340,7 @@ class HandsFree(
 
                         // The first moments are the tail of "…draft" (the wake word fires while it is
                         // still being said) and our own "ding": recorded, but not counted as the command.
-                        val loud = commandMs > WAKE_TAIL_MS && peak >= maxOf(VoiceRecorder.SPEECH_LEVEL.toFloat(), noise * 3)
+                        val loud = commandMs > skipMs && peak >= maxOf(VoiceRecorder.SPEECH_LEVEL.toFloat(), noise * 3)
                         if (loud) { loudFrames++; quietMs = 0 } else quietMs += FRAME_MS
                         if (loudFrames >= 3) heardSpeech = true
 
@@ -273,6 +371,7 @@ class HandsFree(
                             Log.i(TAG, "command: gave up after ${commandMs}ms, no speech (loud frames $loudFrames, noise ${noise.toInt()}, last peak $peak)")
                             stt.cancel()
                             mode = Mode.WAKE
+                            strictWake = false
                             wake.reset()
                             listener.onNoCommand()
                         }
@@ -281,6 +380,8 @@ class HandsFree(
             }
         } finally {
             runCatching { rec.stop() }
+            aec?.release()
+            ns?.release()
             rec.release()
             if (mode == Mode.COMMAND) stt.cancel()
             wake.close()
@@ -330,12 +431,20 @@ class HandsFree(
         private const val VAD_ONLY_END_MS = 1_200
         private const val FIRST_TURN_TIMEOUT_MS = 5_000
         private const val FOLLOW_UP_TIMEOUT_MS = 6_000
+        /** Conversation mode: after any reply, this long to follow up without the wake word. */
+        const val CONVERSATION_FOLLOW_UP_MS = 5_000
         /** Commands are short; anything longer is almost always background talk. */
         private const val MAX_COMMAND_MS = 12_000
         private const val PREROLL_MS = 1_600
         /** Longest we wait for the second-stage wake check before trusting the first stage. */
         private const val WAKE_CHECK_MAX_MS = 700
         private const val WAKE_TAIL_MS = 600
+        /** Over our own voice the check gets more time, and must actually say yes. */
+        private const val STRICT_WAKE_CHECK_MAX_MS = 1_500
+        /** Sent to Live when the user may have started talking over our reply. */
+        private const val SEND_PREROLL_MS = 300
+        /** Recorded into the command on a barge-in: from just before they got loud. */
+        private const val BARGE_PREROLL_MS = 500
         private const val ASSET_DIR = "vosk-en"
         private const val MODEL_VERSION = "small-en-us-0.15"
         /**
@@ -352,6 +461,11 @@ class HandsFree(
          * one or two "[unk]"); "draft" alone or "up draft the" doesn't count.
          */
         fun isWakePhrase(said: String): Boolean = WAKE.containsMatchIn(said.trim())
+
+        private val FULL_WAKE = Regex("""(?:^|\s)(?:hey|okay) up ?draft(?: \[unk\]){0,2}$""")
+
+        /** "Hey/Okay Updraft", not a bare "Updraft": the bar while our own voice is playing. */
+        fun isFullWakePhrase(said: String): Boolean = FULL_WAKE.containsMatchIn(said.trim())
 
         private val UNFINISHED = Regex(
             """\b(and|or|but|to|that|the|a|an|for|with|of|on|in|at|by|from|about|my|is|are|saying|say|tell|message|send|call|text|search|play|open|set|book|order|pay|like|if|so|then|also|please|um|uh|hmm)[\s,.…]*$""",
