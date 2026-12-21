@@ -234,6 +234,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 return finishTask(TaskResult(true, known.message, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps))
             }
             r.cancelled?.let { busy.set(false); return finishTask(TaskResult(false, it, r.steps.size), speak, secs(), goal, "shortcut", ActivityLog.describe(r.steps)) }
+            // A template that fell over almost at once fit the words but not the task ("turn on
+            // {0}" learned from one setting replays wrong for every other). Each such try costs
+            // seconds of waiting for targets that never show, so drop it; the agent re-learns.
+            if (known.values != known.shortcut.slots && r.steps.count { it.hasTarget } == 0) {
+                Log.i(TAG, "shortcut \"${known.shortcut.template}\" doesn't fit this request: forgotten")
+                shortcuts.forget(known)
+            }
             // The screen looked different this time: the agent finishes from here and re-teaches it.
             replayed += r.steps
             startApp = known.shortcut.startApp
@@ -389,6 +396,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     private val voiceListener = object : HandsFree.Listener {
         override fun onWake() {
+            // A command is coming: get the connection to the model ready while they talk.
+            Prefs(this@UpdraftService).modelClient()?.warm()
             // "Hey Wani" mid-task means "stop, listen to me".
             if (taskActive.get()) stop("wake word", keepListening = true)
             // Its "when done" would switch the mic away from the command we are now recording.

@@ -100,6 +100,42 @@ class Planner(private val model: ModelClient, private val trace: ((String) -> Un
             "android.settings.NFC_SETTINGS" to "NFC",
         )
 
+        /**
+         * The settings page for a plain settings request, worked out on the phone from the words
+         * alone, or null when unsure. Only for requests that are clearly about the phone's own
+         * settings: anything naming another app or a search is left to the model.
+         */
+        fun localLink(goal: String): String? {
+            val g = goal.lowercase().trim().trimEnd('.', '!', '?')
+            if (!SETTINGS_VERB.containsMatchIn(g) || OTHER_APP.containsMatchIn(g)) return null
+            return LOCAL_LINKS.firstOrNull { (re, _) -> re.containsMatchIn(g) }?.second
+        }
+
+        private val SETTINGS_VERB = Regex(
+            """^(?:please\s+)?(?:turn|switch|enable|disable|open|set|change|increase|decrease|raise|lower|reduce|show|check|go to|make)\b|\bsettings?\b|^how much\b""")
+        private val OTHER_APP = Regex(
+            """\b(?:search|youtube|chrome|google|browser|whatsapp|message|text|sms|email|mail|call|maps|play store|spotify|instagram|app called)\b""")
+        private fun w(p: String) = Regex("""\b(?:$p)\b""")
+        /** First match wins: the more specific pages come before the general ones. */
+        private val LOCAL_LINKS = listOf(
+            w("dark (?:mode|theme)|night mode|light (?:mode|theme)") to "android.settings.DARK_THEME_SETTINGS",
+            w("night light|eye comfort|blue light") to "android.settings.NIGHT_DISPLAY_SETTINGS",
+            w("battery saver|power sav(?:ing|er)|low power mode") to "android.settings.BATTERY_SAVER_SETTINGS",
+            w("battery") to "android.intent.action.POWER_USAGE_SUMMARY",
+            w("wi-?fi|wireless") to "android.settings.WIFI_SETTINGS",
+            w("bluetooth") to "android.settings.BLUETOOTH_SETTINGS",
+            w("airplane mode|aeroplane mode|flight mode") to "android.settings.AIRPLANE_MODE_SETTINGS",
+            w("mobile data|data usage|data saver") to "android.settings.DATA_USAGE_SETTINGS",
+            w("brightness|screen timeout|display settings|font size") to "android.settings.DISPLAY_SETTINGS",
+            w("location|gps") to "android.settings.LOCATION_SOURCE_SETTINGS",
+            w("storage") to "android.settings.INTERNAL_STORAGE_SETTINGS",
+            w("ringtone|sound settings|vibration|do not disturb") to "android.settings.SOUND_SETTINGS",
+            w("language") to "android.settings.LOCALE_SETTINGS",
+            w("date and time|time zone|timezone") to "android.settings.DATE_SETTINGS",
+            w("nfc") to "android.settings.NFC_SETTINGS",
+            w("accessibility") to "android.settings.ACCESSIBILITY_SETTINGS",
+        )
+
         /** URI schemes that only open or prefill something (no call is placed, nothing is sent). */
         private val SAFE_SCHEMES = listOf("https://", "geo:", "mailto:", "sms:", "smsto:", "tel:", "market://details?")
 

@@ -134,6 +134,7 @@ class GeminiClient(
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("x-goog-api-key", apiKey)
         }
+        val sentAt = System.currentTimeMillis()
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
@@ -142,6 +143,9 @@ class GeminiClient(
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(300))
                 if (code == 429) throw RateLimited("Gemini rate limit on $model", retryDelayMs(text))
+                // "This model is currently experiencing high demand": another model answers now,
+                // waiting for this one costs seconds per step.
+                if (code == 503) throw RateLimited("Gemini is overloaded ($model)", 30_000)
                 throw ModelException("Gemini HTTP $code: $msg", retryable = code >= 500)
             }
             val candidate = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)
@@ -154,6 +158,10 @@ class GeminiClient(
                 }
             }
             if (out.isBlank()) throw ModelException("Gemini returned an empty answer (${candidate.optString("finishReason")})")
+            JSONObject(text).optJSONObject("usageMetadata")?.let { u ->
+                android.util.Log.i("Updraft", "gemini $model: ${System.currentTimeMillis() - sentAt}ms, in ${u.optInt("promptTokenCount")} " +
+                    "(cached ${u.optInt("cachedContentTokenCount")}), out ${u.optInt("candidatesTokenCount")}, thoughts ${u.optInt("thoughtsTokenCount")}")
+            }
             return out
         } catch (e: SocketTimeoutException) {
             conn.disconnect()
@@ -165,6 +173,29 @@ class GeminiClient(
         }
         // No disconnect() on success: the body was read to the end, so the connection goes back
         // to the keep-alive pool and the next step skips the TCP + TLS handshake (~0.3-0.6s).
+    }
+
+    /**
+     * Opens (or refreshes) the HTTPS connection to Gemini in the background with a tiny GET, so
+     * the first real call of a task skips DNS + TCP + TLS (~0.3-0.8 s on mobile networks).
+     * Call it the moment a task becomes likely: the wake word, a tap on the mic.
+     */
+    fun warm() {
+        val now = System.currentTimeMillis()
+        if (now - lastWarm < 20_000) return
+        lastWarm = now
+        Thread({
+            runCatching {
+                val conn = (URL("$BASE/models/${URLEncoder.encode(model, "UTF-8")}").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000; readTimeout = 5_000
+                    setRequestProperty("x-goog-api-key", apiKey)
+                }
+                val t = System.currentTimeMillis()
+                // Read to the end so the connection goes back to the pool for the next call.
+                (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+                android.util.Log.i("Updraft", "gemini warm: ${System.currentTimeMillis() - t}ms")
+            }
+        }, "updraft-warm").apply { isDaemon = true }.start()
     }
 
     private class RateLimited(message: String, retryAfterMs: Long?) : ModelException(message, true, retryAfterMs)
@@ -182,6 +213,7 @@ class GeminiClient(
     companion object {
         /** Model -> epoch ms until which it is rate limited. Shared by all clients in the process. */
         private val cooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        @Volatile private var lastWarm = 0L
 
         /** Similar fast models with separate free-tier quotas, tried in order on a 429. */
         private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview")

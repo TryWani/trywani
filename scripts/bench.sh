@@ -16,8 +16,8 @@ focus() { sh_ dumpsys window | grep -m1 mCurrentFocus; }
 
 # name|setup|goal|check   (setup/check are shell snippets run on this PC; check must exit 0 on success)
 TASKS=(
-  "dark_on|sh_ cmd uimode night no >/dev/null|turn on dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: yes' ]"
-  "dark_off|sh_ cmd uimode night yes >/dev/null|turn off dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: no' ]"
+  "dark_on|sh_ cmd power set-mode 0; sh_ cmd uimode night no >/dev/null|turn on dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: yes' ]"
+  "dark_off|sh_ cmd power set-mode 0; sh_ cmd uimode night yes >/dev/null|turn off dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: no' ]"
   "battery_saver|sh_ cmd power set-mode 0|turn on battery saver|sh_ dumpsys power | grep -q 'mSettingBatterySaverEnabled=true'"
   "brightness_max|sh_ settings put system screen_brightness_mode 0; sh_ settings put system screen_brightness 60|set the screen brightness to maximum|[ \"\$(sh_ settings get system screen_brightness)\" -ge 250 ]"
   "storage_q|true|how much storage is used on this phone?|grep -qE '[0-9]+ ?(%|GB)' <<<\"\$MSG\""
