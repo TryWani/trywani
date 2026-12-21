@@ -93,12 +93,18 @@ class UpdraftService : AccessibilityService(), AgentHost {
         main.postDelayed({
             if (standby?.usable == true) return@postDelayed
             val prefs = liveWanted() ?: return@postDelayed
-            standby = LiveVoice(prefs.geminiKey, liveHost) { dead ->
+            standby = LiveVoice(prefs.geminiKey, liveHost) { dead, why ->
                 if (standby !== dead) return@LiveVoice
                 standby = null
-                // Dropped while idle: reconnect, backing off if it keeps failing.
-                standbyFailures++
-                warmLive(if (standbyFailures < 3) 2_000 else 60_000)
+                // The server closes idle sessions after ~2 min ("client inactivity", 1008): that's
+                // normal, so reconnect right away. Real failures back off.
+                if (why == null || why.contains("inactivity", ignoreCase = true)) {
+                    warmLive(300)
+                } else {
+                    standbyFailures++
+                    Log.w(TAG, "live standby failed ($standbyFailures): $why")
+                    warmLive(if (standbyFailures < 3) 2_000 else 60_000)
+                }
             }.also(LiveVoice::start)
         }, delayMs)
     }

@@ -22,7 +22,7 @@ import android.util.Log
  * audio of the cut reply still on its way is dropped, and its turnComplete isn't taken as the
  * end of the next one. After a reply the session stays open a few seconds for a follow-up.
  */
-class LiveVoice(apiKey: String, private val host: Host, private val onDead: (LiveVoice) -> Unit = {}) : GeminiLive.Listener {
+class LiveVoice(apiKey: String, private val host: Host, private val onDead: (LiveVoice, String?) -> Unit = { _, _ -> }) : GeminiLive.Listener {
 
     interface Host {
         /** Run a phone task off the main thread; [done] gets the result. */
@@ -204,7 +204,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     override fun onClosed(error: String?) {
         if (finished) return
         // A standby session the server dropped (idle limit, network change): get a new one.
-        if (!used) { finished = true; out.release(); main.post { onDead(this) }; return }
+        if (!used) { finished = true; out.release(); main.post { onDead(this, error) }; return }
         if (!answered && fallback != null) main.post { fail(error ?: "session closed") }
         else if (error != null) Log.w(TAG, "live: closed ($error)")
     }
