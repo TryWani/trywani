@@ -31,6 +31,7 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             ACTION_MUTE -> { service.setMicMuted(true); write("muted"); return }
             ACTION_UNMUTE -> { service.setMicMuted(false); write("unmuted"); return }
             ACTION_TALK -> { service.talkNow(); write("talk"); return }
+            ACTION_LIVE -> { Prefs(service).liveVoice = intent.getBooleanExtra("on", true); write("live ${Prefs(service).liveVoice}"); return }
             ACTION_DENY -> { service.debugAnswer(false); return }
             ACTION_SETKEY -> {
                 // Never log the key.
@@ -103,13 +104,15 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
         const val ACTION_MUTE = "ai.updraft.MUTE"
         const val ACTION_UNMUTE = "ai.updraft.UNMUTE"
         const val ACTION_TALK = "ai.updraft.TALK"
+        const val ACTION_LIVE = "ai.updraft.LIVE"
 
         fun registerIfDebuggable(service: UpdraftService): DebugBridge? {
             val debuggable = service.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
             if (!debuggable) return null
+            ai.updraft.app.llm.GeminiLive.DEBUG = true // message types only, never content
             val bridge = DebugBridge(service)
             val filter = IntentFilter().apply {
-                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK).forEach(::addAction)
+                listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK, ACTION_LIVE).forEach(::addAction)
             }
             service.registerReceiver(bridge, filter, Context.RECEIVER_EXPORTED)
             return bridge

@@ -52,6 +52,8 @@ class HandsFree(
         /** Command mode ended without speech (timeout or cancel). */
         fun onNoCommand()
         fun onLevel(level: Float)
+        /** Every mic frame of a command (16 kHz), for streaming it to the cloud as it's spoken. */
+        fun onFrame(pcm: ShortArray, count: Int) {}
         fun onError(message: String)
     }
 
@@ -222,6 +224,11 @@ class HandsFree(
                             val passed = !check.isDone || runCatching { check.get() }.getOrDefault(true)
                             if (passed) {
                                 listener.onWake()
+                                // Words said while the check ran are already recorded: send those too.
+                                val said = command.toByteArray()
+                                val earlier = ShortArray((said.size - n * 2).coerceAtLeast(0) / 2)
+                                ByteBuffer.wrap(said, 0, earlier.size * 2).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(earlier)
+                                if (earlier.isNotEmpty()) listener.onFrame(earlier, earlier.size)
                             } else {
                                 // Not the wake word after all: back to waiting, without a sound.
                                 stt.cancel()
@@ -231,6 +238,7 @@ class HandsFree(
                             }
                         }
                         if (mode != Mode.COMMAND || wakeCheck != null) continue
+                        listener.onFrame(frame, n)
 
                         // The first moments are the tail of "…draft" (the wake word fires while it is
                         // still being said) and our own "ding": recorded, but not counted as the command.

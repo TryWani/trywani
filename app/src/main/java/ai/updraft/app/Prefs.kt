@@ -20,6 +20,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("mic_muted", false)
         set(v) = sp.edit().putBoolean("mic_muted", v).apply()
 
+    /** Conversation mode: voice goes to Gemini Live (natural spoken replies, Hindi/English). */
+    var liveVoice: Boolean
+        get() = sp.getBoolean("live_voice", true)
+        set(v) = sp.edit().putBoolean("live_voice", v).apply()
+
     fun modelClient(): GeminiClient? =
         geminiKey.takeIf { it.isNotEmpty() }?.let { GeminiClient(it, geminiModel) }
 }

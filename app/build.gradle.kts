@@ -50,5 +50,8 @@ dependencies {
     // only, without the appcompat / okhttp / WorkManager its download and UI helpers pull in.
     implementation("ai.moonshine:moonshine-voice:0.1.6@aar")
 
+    // WebSocket for Gemini Live (Android has no java.net.http). Apache-2.0.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
     testImplementation("junit:junit:4.13.2")
 }

@@ -72,6 +72,37 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private lateinit var speaker: Speaker
     private lateinit var handsFree: HandsFree
     private lateinit var stt: SpeechToText
+    /** The open Gemini Live conversation, if any (conversation mode). */
+    @Volatile private var live: LiveVoice? = null
+    /**
+     * A Live session already connected and set up, waiting for the next "Hey Updraft". Opening one
+     * takes 2-6 s on a phone; kept warm, the conversation starts the instant the wake word is
+     * heard. No audio is sent until then. Main thread only.
+     */
+    @Volatile private var standby: LiveVoice? = null
+    private var standbyFailures = 0
+
+    private fun liveWanted(): Prefs? = Prefs(this).takeIf {
+        it.liveVoice && it.geminiKey.isNotEmpty() && !it.micMuted && ::handsFree.isInitialized && handsFree.isRunning
+    }
+
+    /** Keep one warm Live session ready (main thread). */
+    private fun warmLive(delayMs: Long = 0) {
+        main.postDelayed({
+            if (standby?.usable == true) return@postDelayed
+            val prefs = liveWanted() ?: return@postDelayed
+            standby = LiveVoice(prefs.geminiKey, liveHost) { dead ->
+                if (standby !== dead) return@LiveVoice
+                standby = null
+                // Dropped while idle: reconnect, backing off if it keeps failing.
+                standbyFailures++
+                warmLive(if (standbyFailures < 3) 2_000 else 60_000)
+            }.also(LiveVoice::start)
+        }, delayMs)
+    }
+
+    /** What Live last said, for the island once it has finished speaking. */
+    @Volatile private var liveSaid = ""
     private val chime by lazy { runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 70) }.getOrNull() }
     private val listening: Boolean get() = ::handsFree.isInitialized && handsFree.mode == HandsFree.Mode.COMMAND
 
@@ -126,7 +157,10 @@ class UpdraftService : AccessibilityService(), AgentHost {
             if (taskActive.get()) stop("mute")
             // shutdown() joins the mic thread (up to 1.5 s): never on the main thread.
             if (handsFree.isRunning) kotlin.concurrent.thread(name = "updraft-mute") { handsFree.shutdown() }
-            main.post { bubble.setState(MicBubble.State.IDLE); island.finished("Mic off. Tap the bubble to talk.", ok = true) }
+            main.post {
+                standby?.abandon(); standby = null
+                bubble.setState(MicBubble.State.IDLE); island.finished("Mic off. Tap the bubble to talk.", ok = true)
+            }
             // Stop the microphone foreground service, but keep a way back in the shade.
             stopForeground(STOP_FOREGROUND_REMOVE)
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(muted = true))
@@ -288,6 +322,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             goForeground()
             handsFree.start()
         }
+        warmLive(1_500)
         if (listenNow) {
             handsFree.listenNow()
             voiceListener.onWake()
@@ -333,6 +368,17 @@ class UpdraftService : AccessibilityService(), AgentHost {
             // "Hey Updraft" mid-task means "stop, listen to me".
             if (taskActive.get()) stop("wake word", keepListening = true)
             speaker.silence()
+            // Conversation mode: open the Live session now, so it's ready by the time they finish.
+            live?.abandon()
+            live = null
+            if (liveWanted() != null) {
+                // Take the warm session if there is one; otherwise connect now (slower).
+                val warm = standby?.takeIf { it.usable }
+                standby = null
+                live = (warm ?: LiveVoice(Prefs(this@UpdraftService).geminiKey, liveHost).also(LiveVoice::start)).also { it.claim() }
+                Log.i(TAG, "live: ${if (warm?.ready == true) "warm session" else if (warm != null) "standby still connecting" else "cold start"}")
+                standbyFailures = 0
+            }
             // Sound + a tap you can feel: people speak sooner (and less into silence) when they
             // know it's listening.
             chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
@@ -364,6 +410,10 @@ class UpdraftService : AccessibilityService(), AgentHost {
             }
         }
 
+        override fun onFrame(pcm: ShortArray, count: Int) {
+            live?.audio(pcm, count)
+        }
+
         override fun onLevel(level: Float) {
             main.post { bubble.setLevel(level); island.setLevel(level) }
         }
@@ -390,6 +440,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val voiced = VoiceRecorder.speechFrames(wav)
         Log.i(TAG, "voice clip: ${(wav.size - 44) / 32}ms, $voiced loud frames")
         fun notHeard(message: String) {
+            live?.abandon(); live = null
+            main.post { warmLive(1_000) }
             main.post { bubble.setState(MicBubble.State.IDLE); island.finished(message, ok = false) }
             handsFree.waitForWakeWord()
             onDone(TaskResult(false, message, 0))
@@ -413,6 +465,20 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val instant = instantText != null
         Log.i(TAG, "voice route: ${check.verdict} (${check.reason}), ${if (instant) "instant" else if (!good) "cloud hears it" else "agent hears it"}: \"$heard\"")
 
+        // Conversation mode: Live already heard every word; it answers or calls our agent. Instant
+        // commands stay on the phone (faster), and if Live fails we come back here without it.
+        live?.let { l ->
+            if (instant || !l.usable || text == null) { l.abandon(); live = null; main.post { warmLive(1_000) }; return@let }
+            handsFree.waitForWakeWord()
+            main.post { bubble.setState(MicBubble.State.WORKING); island.working(if (good) "“$heard”" else "…") }
+            l.endOfSpeech {
+                if (live === l) live = null
+                warmLive(1_000)
+                handleVoice(wav, text, speechMs, onDone)
+            }
+            onDone(TaskResult(true, "handed to Live", 0))
+            return
+        }
         if (model == null && !instant) {
             return notHeard(if (good) "Add a Gemini API key in the Updraft app first." else "Sorry, I didn't catch that.")
         }
@@ -453,6 +519,49 @@ class UpdraftService : AccessibilityService(), AgentHost {
             rest = rest.substring(cut.range.last + 1).trim()
         }
         return null
+    }
+
+    private val liveHost = object : LiveVoice.Host {
+        override fun runLiveTask(goal: String, done: (TaskResult) -> Unit) {
+            if (!taskActive.compareAndSet(false, true)) { done(TaskResult(false, "I'm already doing something.", 0)); return }
+            executor.stopped.set(false)
+            main.post { bubble.setState(MicBubble.State.WORKING) }
+            worker.submit {
+                var result = TaskResult(false, "Something went wrong.", 0)
+                try { guarded { result = executeTask(goal, speak = false) } } finally { done(result) }
+            }
+        }
+
+        override fun liveHeard(text: String) { main.post { island.heard(text) } }
+
+        override fun liveSaying(text: String) {
+            liveSaid = text
+            main.post { if (!taskActive.get()) island.working(text) }
+        }
+
+        override fun liveSpeaking() {
+            // Half duplex: don't stream our own voice back in.
+            handsFree.pause()
+            speaker.silence()
+        }
+
+        override fun liveTurnOver(askedQuestion: Boolean) {
+            if (askedQuestion) {
+                handsFree.listenForFollowUp()
+                main.post { bubble.setState(MicBubble.State.LISTENING); island.listening() }
+            } else {
+                live = null
+                handsFree.waitForWakeWord()
+                warmLive(500)
+                val said = liveSaid
+                main.post { bubble.setState(MicBubble.State.IDLE); if (said.isNotBlank()) island.finished(said, ok = true) else island.hide() }
+            }
+        }
+
+        override fun liveSayFallback(text: String) {
+            handsFree.pause()
+            speaker.say(text) { handsFree.waitForWakeWord() }
+        }
     }
 
     /** Runs a task job so that no crash can leave Updraft stuck in "working". */
@@ -593,6 +702,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     /** Stops whatever is running and blocks further input until [resume]. */
     /** [keepListening]: the stop came from "Hey Updraft" itself, so the new command is being recorded. */
     fun stop(source: String = "user", keepListening: Boolean = false) {
+        if (!keepListening) { live?.abandon(); live = null; main.post { warmLive(1_000) } }
         if (listening && !keepListening) handsFree.waitForWakeWord()
         speaker.silence()
         executor.stopped.set(true)
@@ -633,6 +743,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         if (::speaker.isInitialized) speaker.shutdown()
         if (::handsFree.isInitialized) handsFree.shutdown()
         if (::stt.isInitialized) stt.close()
+        live?.abandon()
+        standby?.abandon()
         chime?.release()
         if (::worker.isInitialized) worker.shutdownNow()
         super.onDestroy()
