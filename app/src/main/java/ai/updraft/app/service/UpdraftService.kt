@@ -274,8 +274,9 @@ class UpdraftService : AccessibilityService(), AgentHost {
         } else if (speak && result.message == STOPPED) {
             handsFree.waitForWakeWord() // nothing to say; a new command may already be coming
         } else if (speak) {
-            // Don't listen to ourselves; after the answer, stay open for a follow-up.
-            handsFree.pause()
+            // While we talk only a clear "Hey Updraft" cuts in (a stricter check, so our own voice
+            // can't); if the answer itself says "Updraft", don't listen at all.
+            if (result.message.contains("updraft", ignoreCase = true)) handsFree.pause() else handsFree.waitForWakeWord(whileSpeaking = true)
             // Only a question gets an open mic afterwards. Listening after every answer heard room
             // noise and the TV as new commands (and once started acting on them).
             val asked = result.message.trimEnd().endsWith("?")
@@ -367,7 +368,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         override fun onWake() {
             // "Hey Updraft" mid-task means "stop, listen to me".
             if (taskActive.get()) stop("wake word", keepListening = true)
-            speaker.silence()
+            // Its "when done" would switch the mic away from the command we are now recording.
+            speaker.silence(dropCallback = true)
             // Conversation mode: open the Live session now, so it's ready by the time they finish.
             live?.abandon()
             live = null
@@ -405,6 +407,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
 
         override fun onNoCommand() {
+            // Nobody spoke (or followed up): end the conversation quietly, keep a warm one ready.
+            live?.let {
+                Log.i(TAG, "live: nobody spoke, conversation closed")
+                it.abandon()
+                live = null
+                warmLive(500)
+            }
             main.post {
                 if (!taskActive.get()) { bubble.setState(MicBubble.State.IDLE); island.hide() }
             }
@@ -412,6 +421,15 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
         override fun onFrame(pcm: ShortArray, count: Int) {
             live?.audio(pcm, count)
+        }
+
+        override fun onBargeIn(reason: String): Boolean {
+            // Stopped meanwhile: no conversation to cut into.
+            val l = live ?: return false
+            // Silence the reply now; the mic is already recording what they say over it.
+            l.bargeIn()
+            main.post { bubble.setState(MicBubble.State.LISTENING); island.listening() }
+            return true
         }
 
         override fun onLevel(level: Float) {
@@ -540,26 +558,27 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
 
         override fun liveSpeaking() {
-            // Half duplex: don't stream our own voice back in.
-            handsFree.pause()
+            // Full duplex: the mic stays open so the user can interrupt; HandsFree keeps our own
+            // voice out.
+            handsFree.duplex()
             speaker.silence()
         }
 
+        override fun liveInterrupted() = handsFree.interrupted()
+
         override fun liveTurnOver(askedQuestion: Boolean) {
-            if (askedQuestion) {
-                handsFree.listenForFollowUp()
-                main.post { bubble.setState(MicBubble.State.LISTENING); island.listening() }
-            } else {
-                live = null
-                handsFree.waitForWakeWord()
-                warmLive(500)
-                val said = liveSaid
-                main.post { bubble.setState(MicBubble.State.IDLE); if (said.isNotBlank()) island.finished(said, ok = true) else island.hide() }
+            // A conversation: after any reply, a few seconds to follow up without the wake word.
+            // If nobody speaks, onNoCommand closes the session.
+            if (askedQuestion) handsFree.listenForFollowUp() else handsFree.listenForFollowUp(HandsFree.CONVERSATION_FOLLOW_UP_MS)
+            val said = liveSaid
+            main.post {
+                bubble.setState(MicBubble.State.LISTENING)
+                if (askedQuestion || said.isBlank()) island.listening() else island.finished(said, ok = true)
             }
         }
 
         override fun liveSayFallback(text: String) {
-            handsFree.pause()
+            if (text.contains("updraft", ignoreCase = true)) handsFree.pause() else handsFree.waitForWakeWord(whileSpeaking = true)
             speaker.say(text) { handsFree.waitForWakeWord() }
         }
     }

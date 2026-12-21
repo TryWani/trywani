@@ -30,11 +30,15 @@ class AudioOut(private val rate: Int = 24_000) {
     @Volatile private var running = true
     @Volatile var playing = false
         private set
+    /** Bumped by [stop]: a chunk taken before the stop must not be written after it. */
+    @Volatile private var cut = 0
 
     private val writer = thread(name = "updraft-audio-out", isDaemon = true) {
         while (running) {
+            val gen = cut
             val chunk = queue.poll(60, TimeUnit.MILLISECONDS)
             if (chunk != null) {
+                if (gen != cut) continue
                 if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
                 playing = true
                 track.write(chunk, 0, chunk.size)
@@ -56,8 +60,9 @@ class AudioOut(private val rate: Int = 24_000) {
     /** Calls [done] (on the audio thread) once all queued audio has been played. */
     fun whenDone(done: () -> Unit) { onDone = done }
 
-    /** Cut the reply off now (stop, barge-in). */
+    /** Cut the reply off now (stop, barge-in): whatever is queued or buffered is dropped. */
     fun stop() {
+        cut++
         queue.clear()
         onDone = null
         playing = false
