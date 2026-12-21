@@ -235,7 +235,7 @@ class SpeechToText(private val context: Context) {
         private const val ASSET_DIR = "moonshine-en"
         private const val MODEL_VERSION = "tiny-streaming-en/quantized_26_11_02"
 
-        private val WAKE_PREFIX = Regex("""^\s*(?:(?:hey|hi|okay|ok)[,\s]+)?up\s*-?\s*draft\b[\s,.!?:;-]*""", RegexOption.IGNORE_CASE)
+        private val WAKE_PREFIX = Regex("""^\s*(?:(?:hey|hi|okay|ok)[,\s]+)?(?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni|wah?\s+knee|won\s+knee)\b[\s,.!?:;-]*""", RegexOption.IGNORE_CASE)
 
         /** A lone leading fragment ("8.", "Aft,") before the real command: the tail end of "…draft". */
         private val STRAY_LEAD = Regex("""^\s*[\w']{1,8}[.,!?]\s+(?=\S+\s+\S)""")

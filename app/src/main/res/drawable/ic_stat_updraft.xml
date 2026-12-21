@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Status-bar icon: the mascot cursor with its eyes cut out. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp"
-    android:viewportWidth="100" android:viewportHeight="100">
-    <path android:pathData="M50,16 L73,66 Q50,55 27,66 Z"
-        android:fillColor="#FFFFFFFF" android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="9" android:strokeLineJoin="round" />
-    <path android:pathData="M26,84 Q50,72 74,84"
-        android:strokeColor="#FFFFFFFF" android:strokeWidth="10" android:strokeLineCap="round" />
+    android:viewportWidth="24" android:viewportHeight="24">
+    <group android:translateX="8.6" android:translateY="2" android:rotation="12" android:scaleX="0.104" android:scaleY="0.104">
+        <path android:fillType="evenOdd" android:fillColor="#FFFFFFFF"
+            android:pathData="M0,0 L0,172 L40,135 L64,188 L91,176 L68,124 L122,124 Z M17,98.3 a7.5,9.5 0 1,0 15,0 a7.5,9.5 0 1,0 -15,0 Z M46.4,85.7 a7.5,9.5 0 1,0 15,0 a7.5,9.5 0 1,0 -15,0 Z" />
+    </group>
 </vector>

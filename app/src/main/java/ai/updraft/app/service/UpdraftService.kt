@@ -43,14 +43,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * The accessibility service: Updraft's eyes and hands on the phone.
+ * The accessibility service: Wani's eyes and hands on the phone.
  * Commands and tasks run in order on one background thread.
  */
 class UpdraftService : AccessibilityService(), AgentHost {
 
     lateinit var executor: Executor
         private set
-    /** Tasks Updraft has learned; replayed without the model. */
+    /** Tasks Wani has learned; replayed without the model. */
     val shortcuts: Shortcuts by lazy { Shortcuts(this) }
     private lateinit var overlay: HighlightOverlay
     private lateinit var panel: ControlPanel
@@ -115,7 +115,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     fun runTask(goal: String, onDone: (TaskResult) -> Unit): Future<*>? {
         // Instant commands work without a key; everything else needs the model.
         if (Prefs(this).modelClient() == null && FastPath.plan(goal) == null && shortcuts.match(goal) == null) {
-            onDone(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0))
+            onDone(TaskResult(false, "Add a Gemini API key in the Wani app first.", 0))
             return null
         }
         if (!taskActive.compareAndSet(false, true)) {
@@ -169,7 +169,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val model = Prefs(this).modelClient()
         if (model == null) {
             busy.set(false)
-            return finishTask(TaskResult(false, "Add a Gemini API key in the Updraft app first.", 0), speak, 0.0)
+            return finishTask(TaskResult(false, "Add a Gemini API key in the Wani app first.", 0), speak, 0.0)
         }
         main.post { panel.show("Starting…") }
         val agent = Agent(model, executor, this, trace = traceWriter(goal))
@@ -197,7 +197,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
         main.postDelayed({ if (!taskActive.get() && !listening) panel.hide() }, 6000)
         if (listening) {
-            // The user is already talking (said "Hey Updraft" mid-task): don't talk over them.
+            // The user is already talking (said "Hey Wani" mid-task): don't talk over them.
         } else if (speak && result.message == STOPPED) {
             handsFree.waitForWakeWord() // nothing to say; a new command may already be coming
         } else if (speak) {
@@ -228,13 +228,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
     // ---- voice -------------------------------------------------------------
 
     /**
-     * Always-on voice: "Hey Updraft" → listen → act → answer → listen for a follow-up.
+     * Always-on voice: "Hey Wani" → listen → act → answer → listen for a follow-up.
      * The wake word runs offline; audio only goes to the cloud after it (or a bubble tap).
      */
     fun startHandsFree(listenNow: Boolean) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             if (listenNow) {
-                panel.show("Open Updraft and allow the microphone")
+                panel.show("Open Wani and allow the microphone")
                 main.postDelayed({ if (!taskActive.get()) panel.hide() }, 4000)
             }
             return
@@ -252,12 +252,12 @@ class UpdraftService : AccessibilityService(), AgentHost {
     /** Android only lets a background app use the mic from a foreground service. */
     private fun goForeground() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Updraft”", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Listening for “Hey Wani”", NotificationManager.IMPORTANCE_LOW))
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_updraft)
             .setColor(Brand.THERMAL)
-            .setContentTitle("Updraft is ready")
-            .setContentText("Say “Hey Updraft”. The wake word is detected on your phone.")
+            .setContentTitle("Wani is ready")
+            .setContentText("Say “Hey Wani”. The wake word is detected on your phone.")
             .setOngoing(true)
             .build()
         try {
@@ -269,7 +269,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     private val voiceListener = object : HandsFree.Listener {
         override fun onWake() {
-            // "Hey Updraft" mid-task means "stop, listen to me".
+            // "Hey Wani" mid-task means "stop, listen to me".
             if (taskActive.get()) stop("wake word", keepListening = true)
             speaker.silence()
             chime?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
@@ -346,14 +346,14 @@ class UpdraftService : AccessibilityService(), AgentHost {
             return
         }
         if (Prefs(this).modelClient() == null && FastPath.plan(heard) == null && shortcuts.match(heard) == null) {
-            main.post { panel.show("Add a Gemini API key in the Updraft app first."); bubble.setState(MicBubble.State.IDLE) }
+            main.post { panel.show("Add a Gemini API key in the Wani app first."); bubble.setState(MicBubble.State.IDLE) }
             handsFree.waitForWakeWord()
             onDone(TaskResult(false, "no key", 0))
             return
         }
         if (!taskActive.compareAndSet(false, true)) { handsFree.waitForWakeWord(); onDone(TaskResult(false, "Already working on something.", 0)); return }
         executor.stopped.set(false)
-        // While working, only the wake word is live: "Hey Updraft" interrupts with a new command.
+        // While working, only the wake word is live: "Hey Wani" interrupts with a new command.
         handsFree.waitForWakeWord()
         main.post { bubble.setState(MicBubble.State.WORKING); panel.show(if (heard.isNotBlank()) "“${heard.take(60)}”" else "Got it…") }
         worker.submit { guarded {
@@ -367,7 +367,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         } }
     }
 
-    /** Runs a task job so that no crash can leave Updraft stuck in "working". */
+    /** Runs a task job so that no crash can leave Wani stuck in "working". */
     private inline fun guarded(block: () -> Unit) {
         try {
             block()
@@ -420,7 +420,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     }
 
     /**
-     * Screenshot for the vision fallback: hides Updraft's own panel and bubble, captures the
+     * Screenshot for the vision fallback: hides Wani's own panel and bubble, captures the
      * display, scales it to 540px wide and returns JPEG bytes. Runs on the worker thread.
      */
     override fun screenshot(): ByteArray? {
@@ -492,7 +492,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     // ---- stop / kill switch -------------------------------------------------
 
     /** Stops whatever is running and blocks further input until [resume]. */
-    /** [keepListening]: the stop came from "Hey Updraft" itself, so the new command is being recorded. */
+    /** [keepListening]: the stop came from "Hey Wani" itself, so the new command is being recorded. */
     fun stop(source: String = "user", keepListening: Boolean = false) {
         if (listening && !keepListening) handsFree.waitForWakeWord()
         speaker.silence()
@@ -506,7 +506,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         executor.stopped.set(false)
     }
 
-    /** Kill switch: pressing Volume Down while Updraft is acting stops it. */
+    /** Kill switch: pressing Volume Down while Wani is acting stops it. */
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN && taskActive.get()) {
             if (event.action == KeyEvent.ACTION_DOWN) stop("volume key")

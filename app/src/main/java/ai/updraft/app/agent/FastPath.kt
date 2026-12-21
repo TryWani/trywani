@@ -33,7 +33,7 @@ object FastPath {
 
     enum class VolumeChange { UP, DOWN, MUTE, MAX }
 
-    private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?(up\s*draft[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
+    private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?((?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni)[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
     private val OPEN_EN = Regex("""^(open|launch|start|go to)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
     // Hindi / Hinglish: "youtube kholo", "youtube open karo", "youtube chalao"
     private val OPEN_HI = Regex("""^(.+?)\s+(?:app\s+)?(kholo|khol do|open karo|open kar do|chalao|chala do|खोलो|खोल दो)$""")

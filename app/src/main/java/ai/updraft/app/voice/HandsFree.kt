@@ -19,9 +19,9 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Hands-free voice: one microphone stream that is always open while Updraft is on.
+ * Hands-free voice: one microphone stream that is always open while Wani is on.
  *
- *  - [Mode.WAKE]: an offline recognizer (Vosk) only listens for "Hey Updraft". Nothing leaves
+ *  - [Mode.WAKE]: an offline recognizer (Vosk) only listens for "Hey Wani". Nothing leaves
  *    the phone in this mode.
  *  - [Mode.COMMAND]: after the wake word (or a bubble tap, or a follow-up turn) we record until
  *    the speaker stops talking. The audio streams into on-device Moonshine as it arrives, so the
@@ -123,7 +123,7 @@ class HandsFree(
         )
         check(rec.state == AudioRecord.STATE_INITIALIZED) { "microphone unavailable" }
         rec.startRecording()
-        Log.i(TAG, "hands-free on (say \"Hey Updraft\")")
+        Log.i(TAG, "hands-free on (say \"Hey Wani\")")
         if (pendingMode == null && mode == Mode.PAUSED) pendingMode = Mode.WAKE
 
         val frame = ShortArray(FRAME)
@@ -259,8 +259,9 @@ class HandsFree(
         private const val WAKE_TAIL_MS = 600
         private const val ASSET_DIR = "vosk-en"
         private const val MODEL_VERSION = "small-en-us-0.15"
-        private val WAKE_WORDS = listOf("updraft", "up draft")
+        /** "Wani" isn't in the small model's vocabulary; it reliably comes out as "wah knee" (or a near spelling). */
+        private val WAKE_WORDS = listOf("wah knee", "wan knee", "won knee")
         /** A tiny grammar keeps false wakes down: anything else is "[unk]". */
-        private const val WAKE_GRAMMAR = """["hey updraft", "updraft", "hey up draft", "up draft", "[unk]"]"""
+        private const val WAKE_GRAMMAR = """["hey wah knee", "hey wan knee", "hey won knee", "wah knee", "[unk]"]"""
     }
 }
