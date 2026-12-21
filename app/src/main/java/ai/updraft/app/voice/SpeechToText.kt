@@ -65,7 +65,13 @@ class SpeechToText(private val context: Context) {
     fun load(): Future<*> = worker.submit {
         try {
             val started = SystemClock.elapsedRealtime()
-            val dir = unpackModel()
+            val dir = unpackModel() ?: run {
+                // First run without bundled models: commands go to the cloud until it's here.
+                loadError = "model still downloading"
+                Log.i(TAG, "moonshine: model not downloaded yet; on-device speech starts when it is")
+                ModelStore.whenReady(context, ModelStore.MOONSHINE) { load() }
+                return@submit
+            }
             JNI.ensureLibraryLoaded()
             val options = arrayOf<Any>(
                 // We decide when to run passes ourselves (see feed); don't let the engine hold them back.
@@ -80,6 +86,7 @@ class SpeechToText(private val context: Context) {
             val warm = SystemClock.elapsedRealtime()
             transcribeNow(FloatArray(RATE) { i -> (kotlin.math.sin(i * 0.05) * 0.05).toFloat() })
             ready = true
+            loadError = null
             Log.i(TAG, "moonshine ready: loaded in ${loadedMs}ms, warm-up ${SystemClock.elapsedRealtime() - warm}ms")
         } catch (e: Throwable) {
             loadError = e.message ?: e.javaClass.simpleName
@@ -247,19 +254,8 @@ class SpeechToText(private val context: Context) {
     private fun textOf(t: Transcript?): String =
         t?.lines.orEmpty().mapNotNull { it.text?.trim()?.takeIf(String::isNotEmpty) }.joinToString(" ")
 
-    /** ONNX Runtime wants real files, so the model ships in assets and is copied out once per version. */
-    private fun unpackModel(): File {
-        val dir = File(context.noBackupFilesDir, ASSET_DIR)
-        val stamp = File(dir, ".version")
-        if (stamp.exists() && stamp.readText() == MODEL_VERSION) return dir
-        dir.deleteRecursively()
-        dir.mkdirs()
-        for (name in context.assets.list(ASSET_DIR).orEmpty()) {
-            context.assets.open("$ASSET_DIR/$name").use { input -> File(dir, name).outputStream().use { input.copyTo(it, 1 shl 16) } }
-        }
-        stamp.writeText(MODEL_VERSION)
-        return dir
-    }
+    /** ONNX Runtime wants real files: the model dir from the APK or the first-run download, or null if not here yet. */
+    private fun unpackModel(): File? = ModelStore.dir(context, ModelStore.MOONSHINE)
 
     companion object {
         private const val TAG = "Updraft"

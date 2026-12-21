@@ -59,12 +59,15 @@ class ScreenSnapshot(
     val keyboardOpen: Boolean = false,
     /** Human name of the foreground app, e.g. "Settings". */
     val foregroundLabel: String? = null,
+    /** A banking/password/... app ([Sensitive]): values in [elements] are masked. */
+    val sensitive: Boolean = false,
     val takenAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toPrompt(): String = buildString {
         append("app: ")
         if (foregroundLabel != null) append(foregroundLabel).append(" (").append(foregroundPackage).append(')')
         else append(foregroundPackage ?: "unknown")
+        if (sensitive) append(" (sensitive: values hidden)")
         if (keyboardOpen) append(" (keyboard open)")
         append('\n')
         elements.forEach { append(it.toLine()).append('\n') }
@@ -76,6 +79,8 @@ object ScreenReader {
     private const val MAX_ELEMENTS = 300
     private var screenW = 1
     private var screenH = 1
+    /** Package -> sensitive, decided once with its app name (needs the PackageManager). */
+    private val sensitivePackages = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     fun capture(service: AccessibilityService): ScreenSnapshot {
         val wm = service.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -111,6 +116,8 @@ object ScreenReader {
         val foreground = contentWindows
             .firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.root?.packageName != ownPackage }
             ?.root?.packageName?.toString()
+        // Decide which apps are sensitive before reading them: [ownLabel] masks their values.
+        roots.forEach { r -> r.packageName?.toString()?.let { isSensitive(service, it) } }
         for (root in roots) {
             val pkg = root.packageName?.toString() ?: continue
             if (pkg == ownPackage) continue
@@ -125,14 +132,24 @@ object ScreenReader {
                 "${w.type}/${w.layer}/${r?.packageName}/vis=${r?.isVisibleToUser}/kids=${r?.childCount}"
             })
         }
-        val label = foreground?.let { pkg ->
-            runCatching {
-                val pm = service.packageManager
-                pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
-            }.getOrNull()
-        }
-        return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen, foregroundLabel = label)
+        val label = foreground?.let { appLabel(service, it) }
+        val sensitive = foreground != null && isSensitive(service, foreground)
+        return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen, foregroundLabel = label, sensitive = sensitive)
     }
+
+    /** Is a sensitive app showing (also in split screen)? Then no screenshots. */
+    fun sensitiveOnScreen(service: AccessibilityService): Boolean = service.windows.any { w ->
+        w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
+            w.root?.packageName?.toString()?.let { isSensitive(service, it) } == true
+    }
+
+    private fun isSensitive(service: AccessibilityService, pkg: String): Boolean =
+        sensitivePackages.getOrPut(pkg) { Sensitive.isSensitive(pkg, appLabel(service, pkg)) }
+
+    private fun appLabel(service: AccessibilityService, pkg: String): String? = runCatching {
+        val pm = service.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+    }.getOrNull()
 
     private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>) {
         if (out.size >= MAX_ELEMENTS) return
@@ -171,11 +188,18 @@ object ScreenReader {
         for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, out, nodes) }
     }
 
-    internal fun ownLabel(node: AccessibilityNodeInfo): String =
-        listOfNotNull(node.text, node.contentDescription, node.hintText.takeIf { node.text.isNullOrEmpty() })
+    internal fun ownLabel(node: AccessibilityNodeInfo): String {
+        val text = listOfNotNull(node.text, node.contentDescription, node.hintText.takeIf { node.text.isNullOrEmpty() })
             .map { it.toString().replace('\n', ' ').trim() }
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
+        val pkg = node.packageName?.toString() ?: return text
+        val sensitive = sensitivePackages[pkg] ?: Sensitive.isSensitive(pkg)
+        if (!sensitive) return text
+        // Sensitive app: keep what a thing is, hide what it holds. The executor re-checks
+        // targets through here too, so masked labels still match when acting.
+        return if (node.isEditable && !node.text.isNullOrEmpty()) Sensitive.HIDDEN else Sensitive.mask(text)
+    }
 
     private fun descendantText(node: AccessibilityNodeInfo, depth: Int = 0): String {
         if (depth > 4) return ""
