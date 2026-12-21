@@ -92,13 +92,69 @@ class GeminiClient(
      * let the caller wait (with [ModelException.retryAfterMs]).
      */
     private fun request(system: String, userParts: JSONArray, thinking: String?): String {
-        val models = (listOf(model) + FALLBACK_MODELS).distinct()
+        val kind = latencyKey(userParts, thinking)
+        // A call past ~1.6x its usual *fast* time is stuck in a queue (same request: 1 s or 11 s on
+        // the free tier), not thinking: ask again early. [typicalMs] tracks the fast calls, so slow
+        // ones can't push the hedge out (they had: 4 s waits before re-asking a 1 s call).
+        val hedgeAfter = ((typicalMs[kind] ?: 1200L) * 16 / 10).coerceIn(1400L, 3500L)
+        val results = java.util.concurrent.LinkedBlockingQueue<Result<String>>()
+        fun launch(order: List<String>, name: String) = Thread({
+            results.put(runCatching { requestAny(order, system, userParts, thinking) })
+        }, name).apply { isDaemon = true }.start()
+        val order = (listOf(model) + FALLBACK_MODELS).distinct()
+        launch(order, "updraft-gemini")
+        // Tail latency: now and then one call hangs for 20-45 s while the same request answers
+        // in ~1 s when sent again. If this one is well past its usual time, ask a second model
+        // too and take whichever answers first. Costs a duplicate call only on the slow ones.
+        val first = results.poll(hedgeAfter, java.util.concurrent.TimeUnit.MILLISECONDS)
+        if (first != null) return first.getOrThrow()
+        android.util.Log.i("Updraft", "gemini: no answer from $model in ${hedgeAfter}ms, asking again in parallel")
+        launch(order.drop(1) + order.first(), "updraft-gemini-hedge")
+        var launched = 2
+        var failure: Result<String>? = null
+        var waited = hedgeAfter
+        val deadline = System.currentTimeMillis() + 30_000
+        while (System.currentTimeMillis() < deadline) {
+            // Still nothing a while later: a third model, on its own queue.
+            val r = if (launched == 2) results.poll(hedgeAfter, java.util.concurrent.TimeUnit.MILLISECONDS)
+                else results.poll(deadline - System.currentTimeMillis(), java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (r == null) {
+                if (launched == 2) {
+                    waited += hedgeAfter
+                    android.util.Log.i("Updraft", "gemini: still nothing after ${waited}ms, a third try")
+                    launch(order.drop(2) + order.take(2), "updraft-gemini-hedge2")
+                    launched = 3
+                }
+                continue
+            }
+            if (r.isSuccess) return r.getOrThrow()
+            failure = r
+            // Every try failed: give up with the error.
+            if (--launched == 0) break
+        }
+        return (failure ?: Result.failure(ModelException("no answer in 30 s"))).getOrThrow()
+    }
+
+    /** Calls of the same shape take about as long: text only vs with media, thinking or not. */
+    private fun latencyKey(userParts: JSONArray, thinking: String?): String {
+        val media = (0 until userParts.length()).any { userParts.optJSONObject(it)?.has("inlineData") == true }
+        return "$model|$thinking|${if (media) "media" else "text"}"
+    }
+
+    private fun requestAny(models: List<String>, system: String, userParts: JSONArray, thinking: String?): String {
         var lastError: ModelException? = null
         for (m in models) {
             val until = cooldownUntil[m] ?: 0L
             if (System.currentTimeMillis() < until) continue
             try {
-                return requestModel(m, system, userParts, thinking)
+                val t = System.currentTimeMillis()
+                val out = requestModel(m, system, userParts, thinking)
+                // Capped: one hung call must not push the hedge out for the calls after it.
+                val ms = (System.currentTimeMillis() - t).coerceAtMost(4000)
+                val key = latencyKey(userParts, thinking)
+                // The usual *fast* time: quick to follow faster calls, slow to drift up on queued ones.
+                typicalMs[key] = typicalMs[key]?.let { if (ms < it) (it + ms) / 2 else it + (ms - it) / 10 } ?: minOf(ms, 2000)
+                return out
             } catch (e: ModelException) {
                 if (e.rateLimited) {
                     cooldownUntil[m] = System.currentTimeMillis() + (e.retryAfterMs ?: 20_000)
@@ -129,11 +185,12 @@ class GeminiClient(
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 10_000
-            readTimeout = 45_000
+            readTimeout = 25_000
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("x-goog-api-key", apiKey)
         }
+        val sentAt = System.currentTimeMillis()
         try {
             conn.outputStream.use { it.write(body.toString().toByteArray()) }
             val code = conn.responseCode
@@ -142,6 +199,9 @@ class GeminiClient(
             if (code !in 200..299) {
                 val msg = runCatching { JSONObject(text).getJSONObject("error").getString("message") }.getOrDefault(text.take(300))
                 if (code == 429) throw RateLimited("Gemini rate limit on $model", retryDelayMs(text))
+                // "This model is currently experiencing high demand": another model answers now,
+                // waiting for this one costs seconds per step.
+                if (code == 503) throw RateLimited("Gemini is overloaded ($model)", 30_000)
                 throw ModelException("Gemini HTTP $code: $msg", retryable = code >= 500)
             }
             val candidate = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)
@@ -154,15 +214,44 @@ class GeminiClient(
                 }
             }
             if (out.isBlank()) throw ModelException("Gemini returned an empty answer (${candidate.optString("finishReason")})")
+            JSONObject(text).optJSONObject("usageMetadata")?.let { u ->
+                android.util.Log.i("Updraft", "gemini $model: ${System.currentTimeMillis() - sentAt}ms, in ${u.optInt("promptTokenCount")} " +
+                    "(cached ${u.optInt("cachedContentTokenCount")}), out ${u.optInt("candidatesTokenCount")}, thoughts ${u.optInt("thoughtsTokenCount")}")
+            }
             return out
         } catch (e: SocketTimeoutException) {
+            conn.disconnect()
             throw ModelException("Gemini timed out", retryable = true)
         } catch (e: java.io.IOException) {
+            conn.disconnect()
             // DNS hiccups, dropped connections, Wi-Fi switching: worth another try.
             throw ModelException("Can't reach Gemini (${e.javaClass.simpleName}). Check the internet connection.", retryable = true)
-        } finally {
-            conn.disconnect()
         }
+        // No disconnect() on success: the body was read to the end, so the connection goes back
+        // to the keep-alive pool and the next step skips the TCP + TLS handshake (~0.3-0.6s).
+    }
+
+    /**
+     * Opens (or refreshes) the HTTPS connection to Gemini in the background with a tiny GET, so
+     * the first real call of a task skips DNS + TCP + TLS (~0.3-0.8 s on mobile networks).
+     * Call it the moment a task becomes likely: the wake word, a tap on the mic.
+     */
+    fun warm() {
+        val now = System.currentTimeMillis()
+        if (now - lastWarm < 20_000) return
+        lastWarm = now
+        Thread({
+            runCatching {
+                val conn = (URL("$BASE/models/${URLEncoder.encode(model, "UTF-8")}").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 5_000; readTimeout = 5_000
+                    setRequestProperty("x-goog-api-key", apiKey)
+                }
+                val t = System.currentTimeMillis()
+                // Read to the end so the connection goes back to the pool for the next call.
+                (if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream)?.use { it.readBytes() }
+                android.util.Log.i("Updraft", "gemini warm: ${System.currentTimeMillis() - t}ms")
+            }
+        }, "updraft-warm").apply { isDaemon = true }.start()
     }
 
     private class RateLimited(message: String, retryAfterMs: Long?) : ModelException(message, true, retryAfterMs)
@@ -180,6 +269,9 @@ class GeminiClient(
     companion object {
         /** Model -> epoch ms until which it is rate limited. Shared by all clients in the process. */
         private val cooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        @Volatile private var lastWarm = 0L
+        /** Recent typical latency (ms) per call shape, see [latencyKey]: when to send a hedge. */
+        private val typicalMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
         /** Similar fast models with separate free-tier quotas, tried in order on a 429. */
         private val FALLBACK_MODELS = listOf("gemini-flash-lite-latest", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite-preview")
@@ -200,10 +292,10 @@ class GeminiClient(
         const val DEFAULT_STRONG_MODEL = "gemini-flash-lite-latest"
 
         private val HEAR_PROMPT = """
-            You hear a short voice command spoken to "Updraft", a phone assistant, in India.
+            You hear a short voice command spoken to "Wani", a phone assistant. Speakers can be from anywhere and use any language.
             Reply with JSON only: {"text": "<what was said>", "for_assistant": true|false}.
             - Leave out the wake word "Hey Wani".
-            - Hindi or Hinglish: write it in Roman letters as people type it ("YouTube kholo", "Amit ko message karo").
+            - Write it the way the speaker would type it (mixed-language speech like Hinglish or Spanglish: as typed, e.g. "YouTube kholo").
             - Spell names of people, apps and places correctly ("Amit Rai", "WhatsApp", "Swiggy").
             - for_assistant = false if it is background conversation, TV, music, or someone talking to another person.
             - No clear speech: {"text": "", "for_assistant": false}. Never invent words.
@@ -212,7 +304,8 @@ class GeminiClient(
         private val TRANSCRIBE_PROMPT = """
             You transcribe short voice commands spoken to a phone assistant.
             Reply with JSON only: {"text": "<exactly what was said>"}.
-            Keep the speaker's language (Hindi, Hinglish, English...); write Hindi in the script they'd type.
+            Keep the speaker's language, whatever it is; write it the way they'd type it.
+            Leave out the wake word ("Hey Wani") if it is there. Spell names as a phone contact would.
             If there is no clear speech (silence, noise), reply {"text": ""}. Never invent words.
         """.trimIndent()
     }

@@ -7,6 +7,9 @@ import android.util.Log
 import ai.updraft.app.llm.GeminiClient
 import ai.updraft.app.llm.ModelClient
 import ai.updraft.app.llm.ModelException
+import ai.updraft.app.voice.SpeechToText
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /** What the agent needs from the service around it. */
@@ -51,17 +54,23 @@ class Agent(
     private val playbooks: Playbooks? = (host as? Context)?.let { Playbooks.load(it) },
 ) {
     /**
-     * [spoken]: the goal as recorded speech. Then the first model call hears it and plans in
-     * the same round trip (no separate transcription), and [goal] is only a rough local guess.
+     * [spoken]: the goal as recorded speech; [goalText] is then the on-device transcript.
+     *  - With a transcript, step 1 is planned from it at once while the model transcribes the
+     *    audio in parallel. If the two agree (most English commands) nothing was lost; if not
+     *    (names, Hindi, Hinglish) step 1 is planned again from what the model heard. Sending the
+     *    audio inside the planning call instead would slow every voice task by ~1.5-3.5 s.
+     *  - Without one, the first model call hears the audio and plans in the same round trip.
      */
-    fun run(goalText: String, spoken: ByteArray? = null): TaskResult {
+    /** [prepared]: an instant command or shortcut already brought up the right screen (e.g. the
+     *  SMS composer): no deep link at step 1, and no holding step 1 for the plan. */
+    fun run(goalText: String, spoken: ByteArray? = null, prepared: Boolean = false): TaskResult {
         val started = System.currentTimeMillis()
         spent.clear()
         spent["plan"] = 0
         spent["escalate"] = 0
         usedDeepLink = false
         try {
-            return runLoop(goalText, spoken)
+            return runLoop(goalText, spoken, prepared)
         } finally {
             // A deep link isn't an action a shortcut can replay: don't learn a half recipe.
             if (usedDeepLink) recorded.clear()
@@ -87,9 +96,21 @@ class Agent(
         try { return block() } finally { spent[what] = (spent[what] ?: 0) + System.currentTimeMillis() - t }
     }
 
-    private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
+    private fun runLoop(goalText: String, spoken: ByteArray?, prepared: Boolean): TaskResult {
         goal = goalText
         var audio = spoken
+        // A good on-device transcript: plan from it now, and let the model hear the audio in
+        // parallel (names, Hindi, "was that even meant for me?"). Checked before step 1 acts.
+        var hearing: FutureTask<GeminiClient.Heard?>? = null
+        val listener = model as? GeminiClient
+        Log.i(TAG, "task: ${if (spoken != null) "spoken (${spoken.size} bytes)" else "typed"}, transcript \"$goal\", parallel hearing ${audio != null && goal.isNotBlank() && listener != null}")
+        if (audio != null && goal.isNotBlank() && listener != null) {
+            val clip = audio
+            val guess = goal
+            hearing = FutureTask<GeminiClient.Heard?> { runCatching { listener.hear(clip, guess) }.getOrElse { Log.w(TAG, "hear: ${it.message}"); null } }
+            Thread(hearing, "updraft-hear").start()
+            audio = null
+        }
         val history = ArrayList<String>()
         /** Risky actions (send, pay, order) the user already allowed in this task. */
         val confirmedRisky = HashSet<String>()
@@ -103,8 +124,9 @@ class Agent(
         var previousScreen: String? = null
         // Planner and escalation state.
         val planner = strong?.let { Planner(it, trace) }
-        // Typed goal: plan in parallel with the first screen read. Spoken goal: once step 1 heard it.
-        var pending: Planner.Pending? = if (spoken == null) planner?.start(goal, null, playbooks?.forPrompt(goal, null)) else null
+        // Known goal (typed, or a good on-device transcript): plan in parallel with the first
+        // screen read. Audio only: once step 1 heard it.
+        var pending: Planner.Pending? = if (audio == null) planner?.start(goal, null, playbooks?.forPrompt(goal, null)) else null
         var plan: Planner.Plan? = null
         val screens = ArrayList<String>()
         var noEffectInARow = 0
@@ -121,19 +143,22 @@ class Agent(
 
             // The plan: step 1 gives it a moment (it started alongside the screen read), later
             // steps take it once it has arrived. Never blocks for long, never fails the task.
+            // A settings page we can tell from the words alone ("turn on dark mode") opens at once:
+            // no need to hold step 1 for the plan just to learn the same link (~1.5-2.5 s).
+            val quickLink = if (step == 1 && audio == null && !prepared) Planner.localLink(goal) else null
             pending?.let { p ->
-                plan = if (step == 1) timed("plan") { p.await(PLAN_WAIT_MS - (System.currentTimeMillis() - p.startedAt)) } else p.ready()
+                plan = if (step == 1 && quickLink == null && !prepared) timed("plan") { p.await(PLAN_WAIT_MS - (System.currentTimeMillis() - p.startedAt)) } else p.ready()
                 if (plan != null) Log.i(TAG, "plan attached at step $step")
                 if (p.done) pending = null
             }
-            // A deep link from the plan skips the menus ("Battery" opens directly), but only
-            // before anything else was done on screen.
-            val link = plan?.deepLink
-            if (step == 1 && link != null && audio == null && openDeepLink(link)) {
+            // A deep link skips the menus ("Battery" opens directly), but only before anything
+            // else was done on screen.
+            val link = quickLink ?: plan?.deepLink
+            if (step == 1 && link != null && audio == null && !prepared && openDeepLink(link)) {
                 usedDeepLink = true
                 lastActionAt = host.now()
                 val after = timed("settle") { settleAfter(lastActionAt, before) }
-                history += "0. opened ${Planner.SETTINGS_LINKS[link] ?: link} directly (deep link from the plan) → " +
+                history += "0. opened ${Planner.SETTINGS_LINKS[link] ?: link} directly (deep link) → " +
                     if (after != before) "screen changed" else "screen did NOT change"
                 before = after
             }
@@ -166,11 +191,26 @@ class Agent(
             host.status("Thinking… (step $step)")
             val started = System.currentTimeMillis()
             val notes = playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage)
-            val reply = try {
-                if (rescuer != null) timed("escalate") { callModel(goal, history, before, image, audio, notes, plan, trouble, rescuer) }
-                else timed("model") { callModel(goal, history, before, image, audio, notes, plan) }
-            } catch (e: ModelException) {
-                return TaskResult(false, e.message ?: "Model error", step - 1)
+            fun ask(sound: ByteArray?): String =
+                if (rescuer != null) timed("escalate") { callModel(goal, history, before, image, sound, notes, plan, trouble, rescuer) }
+                else timed("model") { callModel(goal, history, before, image, sound, notes, plan) }
+            var reply = try { ask(audio) } catch (e: ModelException) { return TaskResult(false, e.message ?: "Model error", step - 1) }
+            hearing?.let { task ->
+                hearing = null
+                val heard = timed("hear") { runCatching { task.get(12, TimeUnit.SECONDS) }.getOrNull() }
+                val text = heard?.text?.let { SpeechToText.withoutWakeWord(it).trim() }.orEmpty()
+                if (heard != null && !heard.forAssistant) {
+                    Log.i(TAG, "not a request to Wani: \"$text\"")
+                    return TaskResult(false, "Sorry, I didn't catch that.", 0)
+                }
+                val same = text.isEmpty() || sameWords(text, goal)
+                Log.i(TAG, "model heard \"$text\", on-device \"$goal\": ${if (same) "same, keep the plan" else "different, plan again"}")
+                if (!same) {
+                    goal = text
+                    host.heard(text)
+                    if (planner != null) pending = planner.start(goal, before, playbooks?.forPrompt(goal, executor.snapshot?.foregroundPackage))
+                    reply = try { ask(null) } catch (e: ModelException) { return TaskResult(false, e.message ?: "Model error", step - 1) }
+                }
             }
             Log.i(TAG, "step $step (${System.currentTimeMillis() - started}ms${if (rescuer != null) ", strong" else ""}): $reply")
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
@@ -231,14 +271,22 @@ class Agent(
             // changed the screen, later targets fail their re-check and the rest of the batch is
             // skipped (not counted as a failure) - the model just plans again from the new screen.
             var batchFailed = false
+            var brokeOff = false
             val batchStart = recorded.size
-            for ((i, line) in lines.withIndex()) {
+            // "…, done <claim>": the model expects these actions to finish the task.
+            val expectDone = lines.last().takeIf { lines.size > 1 && it.substringBefore(' ').lowercase() == "done" }
+                ?.substringAfter(' ', "")?.trim()
+            val batch = if (expectDone != null) lines.dropLast(1) else lines
+            val shownBefore = executor.snapshot
+            var tappedOnly: UiElement? = null
+            for ((i, line) in batch.withIndex()) {
                 if (executor.stopped.get()) return TaskResult(false, "Stopped.", step)
                 val action = try {
                     Action.parse(line)
                 } catch (e: IllegalArgumentException) {
                     history += "$step. (invalid) \"$line\" → ${e.message}"
                     batchFailed = true
+                    brokeOff = true
                     break
                 }
                 if (action is Action.Read) continue
@@ -250,7 +298,7 @@ class Agent(
                 }
                 val target = targetElement(action)
                 val label = target?.label
-                SafetyGate.reasonToConfirm(action, target, risky && i == lines.lastIndex)?.let { question ->
+                SafetyGate.reasonToConfirm(action, target, risky && i == batch.lastIndex)?.let { question ->
                     // Never do the same risky thing twice in one task. If "Send" seemed not to work,
                     // tapping it again could send it twice (seen: 12 Send taps on one SMS).
                     val what = (label ?: line).lowercase()
@@ -266,16 +314,19 @@ class Agent(
                 val what = "$line${label?.let { " (“${it.take(40)}”)" } ?: ""}"
                 if (!result.ok && i > 0) {
                     history += "$step. $what → skipped: screen changed"
+                    brokeOff = true
                     break
                 }
                 history += "$step. $what → ${if (result.ok) "ok" else "FAILED: ${result.message}"}"
-                if (result.ok) Shortcuts.Step.of(action, target, risky && i == lines.lastIndex)?.let { recorded += it }
+                if (result.ok) Shortcuts.Step.of(action, target, risky && i == batch.lastIndex)?.let { recorded += it }
+                tappedOnly = if (result.ok && batch.size == 1 && action is Action.Tap) target else null
                 if (!result.ok) { batchFailed = true; break }
                 // Opening an app or going back/home brings a whole new screen: anything else in
                 // this batch was planned blind for the old one (that's how a message once went to
                 // the wrong chat), so stop and look first.
-                if ((action is Action.Open || action is Action.Global) && i < lines.lastIndex) {
+                if ((action is Action.Open || action is Action.Global) && i < batch.lastIndex) {
                     history += "$step. (stopped the batch: new screen, look before acting)"
+                    brokeOff = true
                     break
                 }
             }
@@ -293,16 +344,68 @@ class Agent(
             }
             failuresInARow = if (batchFailed) failuresInARow + 1 else 0
             if (failuresInARow >= 3) return TaskResult(false, "Three actions in a row failed.", step)
+            // The model said these actions finish the task: check that on the new screen now,
+            // instead of a whole model turn just to say "done" (one call per task saved).
+            val after = screen
+            // A plain "turn X off" whose one tap flipped X's switch off: finished, even if the
+            // model didn't say so (that cost a whole extra turn just to say "done").
+            if (expectDone == null && !batchFailed && ToggleCheck.simple(goal) && toggleConfirmed(tappedOnly, shownBefore, executor.snapshot)) {
+                Log.i(TAG, "done: the switch shows it, no more steps needed")
+                return TaskResult(true, say.ifEmpty { "Done." }, step)
+            }
+            if (expectDone != null && !batchFailed && !brokeOff && after != null && after != before) {
+                val claim = expectDone.ifEmpty { say.ifEmpty { "Done." } }
+                // "Turn off dark mode" + one tap on a switch that now reads off: the screen says
+                // it already, no need to ask a model (~1 s).
+                if (toggleConfirmed(tappedOnly, shownBefore, executor.snapshot)) {
+                    Log.i(TAG, "done: the switch shows it, no check needed")
+                    return TaskResult(true, claim, step)
+                }
+                val missing = timed("check") { verifyDone(goal, history, before, after, claim) }
+                if (missing == null) return TaskResult(true, claim, step)
+                Log.i(TAG, "early done rejected: $missing")
+                history += "$step. (not finished yet: $missing)"
+            }
         }
         return TaskResult(false, "Gave up after $maxSteps steps.", maxSteps)
     }
 
     /**
-     * Waits for the screen to settle after an action and reads it. A read only counts once two
-     * reads ~120ms apart match (no animation in progress) and it isn't a blank transition frame.
-     * If it still equals [before], keeps looking a little longer: taps often take a moment to show
-     * their effect, and reading too early makes the model tap again (toggling switches twice).
+     * The single switch [tapped] (or inside the tapped row) flipped to what [goal] asked, on a
+     * row that names what the goal names. See [ToggleCheck]; anything unclear is false.
      */
+    private fun toggleConfirmed(tapped: UiElement?, old: ScreenSnapshot?, new: ScreenSnapshot?): Boolean {
+        if (tapped == null || old == null || new == null) return false
+        val switch = if (tapped.checkable) tapped else old.elements.filter {
+            it.checkable && tapped.bounds.contains(it.bounds.centerX(), it.bounds.centerY())
+        }.singleOrNull() ?: return false
+        val now = new.elements.filter {
+            it.checkable && it.role == switch.role && it.viewId == switch.viewId &&
+                Math.abs(it.bounds.centerX() - switch.bounds.centerX()) < 24 && Math.abs(it.bounds.centerY() - switch.bounds.centerY()) < 24
+        }.singleOrNull() ?: return false
+        val rowText = old.elements.filter {
+            it.bounds.height() < it.screenH / 4 && it.bounds.top < switch.bounds.bottom && it.bounds.bottom > switch.bounds.top
+        }.joinToString(" ") { it.label }
+        return ToggleCheck.confirms(goal, switch.checked, now.checked, rowText)
+    }
+
+    /** Two transcripts of the same command: equal apart from case, punctuation and small slips. */
+    private fun sameWords(a: String, b: String): Boolean {
+        fun norm(s: String) = s.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        val x = norm(a); val y = norm(b)
+        if (x == y) return true
+        if (x.isEmpty() || y.isEmpty()) return false
+        // Character edit distance, as a share of the longer text.
+        val prev = IntArray(y.length + 1) { it }
+        val cur = IntArray(y.length + 1)
+        for (i in 1..x.length) {
+            cur[0] = i
+            for (j in 1..y.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            System.arraycopy(cur, 0, prev, 0, cur.size)
+        }
+        return prev[y.length] <= maxOf(x.length, y.length) * 0.12
+    }
+
     /** At most 2 lines (or 5%) differ, and the line count is the same. */
     private fun nearlySame(a: String, b: String): Boolean {
         val x = a.lines(); val y = b.lines()
@@ -311,6 +414,12 @@ class Agent(
         return diff <= maxOf(2, x.size / 20)
     }
 
+    /**
+     * Waits for the screen to settle after an action and reads it. A read only counts once two
+     * reads ~120ms apart match (no animation in progress) and it isn't a blank transition frame.
+     * If it still equals [before], keeps looking a little longer: taps often take a moment to show
+     * their effect, and reading too early makes the model tap again (toggling switches twice).
+     */
     private fun settleAfter(actionAt: Long?, before: String?): String {
         val t0 = host.now()
         val quiet = host.waitForIdle(actionAt)
@@ -323,14 +432,14 @@ class Agent(
         // The screen went quiet and visibly changed: one read is enough (reads cost 0.2-1.5s).
         val first = executor.snapshot
         // Apps that are still loading look "quiet" too, so a lone read must show real content.
-        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 8 &&
+        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 4 &&
             first.elements.none { it.label.contains("loading", ignoreCase = true) }
         if (quiet && firstFull && prev != before) {
             Log.i(TAG, "settle: idle ${t1 - t0}ms, reads ${host.now() - t1}ms x1 (quiet)")
             return prev
         }
-        while (host.now() - start < 2000 && !executor.stopped.get()) {
-            Thread.sleep(120)
+        while (host.now() - start < (if (prev.contains("loading", ignoreCase = true)) 3000 else 1400) && !executor.stopped.get()) {
+            Thread.sleep(70)
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot
@@ -341,8 +450,10 @@ class Agent(
             if (cur == prev) sameReads++ else sameReads = 0
             // Near-identical counts as stable: carousels and timers tick forever on many screens.
             val stable = (!blank && (cur == prev || nearlySame(prev, cur))) || sameReads >= 2
-            val changedOrWaitedEnough = cur != before || host.now() - start > 900
-            if (stable && changedOrWaitedEnough) { why = "stable"; prev = cur; break }
+            val changedOrWaitedEnough = cur != before || host.now() - start > 600
+            // "Loading…" holds still too: a page that is still filling in isn't settled yet.
+            val loading = snap != null && snap.elements.any { it.label.contains("loading", ignoreCase = true) }
+            if (stable && changedOrWaitedEnough && !(loading && host.now() - start < 3000)) { why = "stable"; prev = cur; break }
             if (!stable && reads == 6) Log.i(TAG, "settle: unstable diff ${firstDiff(prev, cur)}")
             prev = cur
         }
@@ -401,11 +512,16 @@ class Agent(
         json ?: return emptyList()
         val arr = json.optJSONArray("actions")
         val lines = if (arr != null) (0 until arr.length()).map { arr.optString(it) } else listOf(json.optString("action"))
-        val clean = lines.map { it.trim() }.filter { it.isNotEmpty() }.take(4)
-        // done/fail/ask only count on their own; after other actions the model hasn't seen the
-        // result yet, so drop them and let it decide again on the next screen.
+        val clean = lines.flatMap { Action.splitFused(it.trim()) }.filter { it.isNotEmpty() }.take(5)
+        // fail/ask only count on their own. A "done" may close a list of actions: it's a claim
+        // about the screen after them, which is checked there (see runLoop). Anything else
+        // terminal after an action is dropped and decided again on the next screen.
         val terminal = setOf("done", "fail", "ask")
-        return if (clean.size > 1) clean.filterIndexed { i, l -> i == 0 || l.substringBefore(' ').lowercase() !in terminal } else clean
+        fun verb(l: String) = l.substringBefore(' ').lowercase()
+        if (clean.size <= 1) return clean
+        val body = clean.filterIndexed { i, l -> i == 0 || verb(l) !in terminal }
+        val last = clean.last()
+        return if (verb(last) == "done" && verb(clean.first()) !in terminal) body + last else body
     }
 
     /**
@@ -462,6 +578,14 @@ class Agent(
         return try {
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             Log.i(TAG, "deep link: $link")
+            // A cold start (Settings after a force-stop) takes 1-2 s; reading before it's in front
+            // shows the old screen and the model goes the long way round.
+            val target = context.packageManager.resolveActivity(intent, 0)?.activityInfo?.packageName
+            val service = host as? android.accessibilityservice.AccessibilityService
+            if (target != null && service != null) {
+                val until = host.now() + 2500
+                while (host.now() < until && service.rootInActiveWindow?.packageName?.toString() != target) Thread.sleep(40)
+            }
             true
         } catch (e: Exception) {
             // Not on this phone (OEM settings differ): just do it the normal way.
@@ -567,7 +691,9 @@ class Agent(
             (English goal: English; Spanish goal: Spanish). Ignore the language of the apps on screen.
             "actions" holds 1 to 4 commands run in order. Chain commands only when you can already see
             every target on SCREEN NOW (e.g. ["type 2 hello", "tap 5"]). After anything that opens a new
-            screen, stop the list - you'll see the new screen next turn. done/fail/ask must be alone.
+            screen, stop the list - you'll see the new screen next turn. fail/ask must be alone.
+            When the actions will surely finish the GOAL (e.g. tapping the one switch it needs), end the
+            list with "done <what will be true>" - the new screen is checked for it, saving a turn.
             If the GOAL comes as AUDIO, add "heard": "<exactly what was said, in the speaker's language>"
             to your JSON and act on it. "Hey Wani" is just the wake word - leave it out of "heard".
             If there is no clear speech (or only the wake word), reply {"heard": "", "actions": ["fail"]}.

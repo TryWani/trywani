@@ -10,6 +10,14 @@ package ai.updraft.app.agent
  * starts from the right screen.
  */
 object FastPath {
+    /** Plans that carry the user's own words (a query, a name, a message): worth the cloud's ear. */
+    fun carriesWords(p: Plan): Boolean = when (p) {
+        is Plan.YouTubeSearch, is Plan.WebSearch, is Plan.Call, is Plan.Sms, is Plan.WhatsApp, is Plan.Email,
+        is Plan.Navigate, is Plan.MapSearch, is Plan.StoreSearch, is Plan.Spotify, is Plan.Event -> true
+        is Plan.Chain -> p.steps.any(::carriesWords)
+        else -> false
+    }
+
 
     sealed interface Plan {
         /** Non-null when the agent should carry on with the full goal afterwards. */
@@ -23,6 +31,8 @@ object FastPath {
         data class WebSearch(val query: String, override val rest: String?) : Plan
         data class Torch(val on: Boolean, override val rest: String? = null) : Plan
         data class Volume(val change: VolumeChange, override val rest: String? = null) : Plan
+        /** Screen brightness: [percent] 0-100, or a step [up]/down when [percent] is null. */
+        data class Brightness(val percent: Int?, val up: Boolean = true, override val rest: String? = null) : Plan
         /** home / back / recents / notifications / quicksettings / screenshot / lock */
         data class Global(val name: String, override val rest: String? = null) : Plan
         data class Timer(val seconds: Int, override val rest: String? = null) : Plan
@@ -56,10 +66,17 @@ object FastPath {
     const val SAVE_EVENT = "tap Save to add the event"
 
     private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?((?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni)[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
+    /** "…please", "…for me", "…thanks" at the end: polite, not part of what to open. */
+    private val POLITE_END = Regex("""[,\s]+(?:please|for me|thanks|thank you|now|right now)$""")
     private val OPEN_EN = Regex("""^(open|launch|start|go to)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
+    // Spanish / Portuguese: "abre YouTube", "abrir la app de Spotify", "abra o WhatsApp".
+    private val OPEN_ES = Regex("""^(?:abre|abrir|ábreme|abreme|abra|inicia|lanza)\s+(?:la\s+app\s+(?:de\s+)?|la\s+aplicación\s+(?:de\s+)?|el\s+|la\s+|o\s+|a\s+)?(.+?)$""")
     // Hindi / Hinglish: "youtube kholo", "youtube open karo", "youtube chalao"
     private val OPEN_HI = Regex("""^(.+?)\s+(?:app\s+)?(kholo|khol do|open karo|open kar do|chalao|chala do|खोलो|खोल दो)$""")
     private val POLITE_ANY_CASE = Regex(POLITE.pattern, RegexOption.IGNORE_CASE)
+    private val POLITE_END_ANY_CASE = Regex(POLITE_END.pattern, RegexOption.IGNORE_CASE)
+    // "open settings and tap battery": that is just the Battery page, opened directly.
+    private val SETTINGS_THEN = Regex("""^(?:open|go\s+to|launch)\s+(?:the\s+)?settings(?:\s+app)?\s*(?:,|\band\b|\bthen\b)\s*(?:then\s+)?(?:tap|open|go\s+to|select|click|choose)(?:\s+on)?\s+(?:the\s+)?(.+?)(?:\s+(?:option|section|page|settings|menu))?$""")
     private val THEN = Regex("""\s*(?:,|\band\b|\bthen\b|\baur\b|\bphir\b)\s+""")
 
     private val NEW_TAB = Regex("""^(?:open\s+)?(?:a\s+)?new\s+(?:chrome\s+|browser\s+)?tab(?:\s+in\s+(?:chrome|the browser))?(?:\s+(?:with|for|and go to)\s+(.+))?$""")
@@ -72,6 +89,8 @@ object FastPath {
     private val IN_APP_SEARCH = Regex("""^search\s+(?:the\s+|on\s+|in\s+)?(?!the\s+web\b|web\b|internet\b|google\b|online\b)[\w.'-]+(?:\s+[\w.'-]+)?(?:\s+app)?\s+for\s+.+$""")
     private val WEB_SEARCH = Regex("""^(?:google|search(?:\s+the\s+web)?\s+for|search|look up)\s+(.+)$""")
     private val TORCH = Regex("""^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:flash\s*light|torch)$|^(?:the\s+)?(?:flash\s*light|torch)\s+(on|off|jalao|band karo|bujhao)$""")
+    // "brightness to max", "set the screen brightness to 40%", "make the screen brighter", "dim the screen".
+    private val BRIGHTNESS = Regex("""^(?:(?:turn|set|put|make|change)\s+)?(?:the\s+)?(?:screen\s+|display\s+|phone\s+)?brightness\s+(?:all\s+the\s+way\s+)?(?:to\s+|at\s+)?(?:the\s+)?(max|maximum|full|highest|min|minimum|lowest|up|down|higher|lower|(\d{1,3})\s*(?:%|percent))$|^(max|maximum|full|min|minimum|lowest)\s+(?:screen\s+)?brightness$|^(?:make\s+)?(?:the\s+)?(?:screen|display|phone)\s+(brighter|dimmer|darker)$|^(brighten|dim)\s+(?:the\s+)?(?:screen|display)$""")
     private val VOLUME = Regex("""^(?:turn\s+(?:the\s+)?volume\s+(up|down)|volume\s+(up|down|max|full)|(mute)(?:\s+the\s+(?:phone|volume|sound))?|(?:make it\s+)?(louder|quieter|softer)|max(?:imum)?\s+volume)$""")
     private val TIMER = Regex("""^(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?)$|^(?:set\s+(?:a\s+)?)?(\d+)\s*(sec(?:ond)?s?|min(?:ute)?s?|hours?|hrs?)\s+timer$""")
     private val ALARM = Regex("""^(?:set\s+(?:an?\s+|in\s+|and\s+)?)?alarm\s+(?:for\s+|at\s+)?(\d{1,2})(?:[:\s](\d{2}))?(?:\s*o'?\s?clock)?\s*(am|pm|a\.?m\.?|p\.?m\.?)?$""")
@@ -138,9 +157,12 @@ object FastPath {
             .trimEnd('.', '!', '?', '।')
             .replace(POLITE_ANY_CASE, "")
             .trim()
+            .replace(POLITE_END_ANY_CASE, "")
+            .trim()
         val text = original.lowercase()
         if (text.isEmpty()) return null
         freeText(original)?.let { return it }
+        SETTINGS_THEN.matchEntire(text)?.let { m -> SETTINGS_PAGES[m.groupValues[1]]?.let { return Plan.SettingsPage(it) } }
         val parts = text.split(THEN, limit = 2)
         val head = parts[0].trim()
         val more = parts.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
@@ -246,6 +268,17 @@ object FastPath {
             val w = m.groupValues[1].ifEmpty { m.groupValues[2] }
             return Plan.Torch(w == "on" || w == "jalao", rest)
         }
+        BRIGHTNESS.matchEntire(head)?.let { m ->
+            val g = m.groupValues
+            val w = g[1].ifEmpty { g[3] }.ifEmpty { g[4] }.ifEmpty { g[5] }
+            return when {
+                g[2].isNotEmpty() -> g[2].toInt().takeIf { it <= 100 }?.let { Plan.Brightness(it, rest = rest) }
+                w in setOf("max", "maximum", "full", "highest") -> Plan.Brightness(100, rest = rest)
+                w in setOf("min", "minimum", "lowest") -> Plan.Brightness(0, rest = rest)
+                w in setOf("up", "higher", "brighter", "brighten") -> Plan.Brightness(null, up = true, rest = rest)
+                else -> Plan.Brightness(null, up = false, rest = rest)
+            }
+        }
         VOLUME.matchEntire(head)?.let { m ->
             val g = m.groupValues
             val change = when {
@@ -280,6 +313,7 @@ object FastPath {
             return Plan.YouTubeSearch(q, rest ?: if (play) "play the first result for \"$q\" on YouTube" else null)
         }
         val open = OPEN_EN.matchEntire(head)?.groupValues?.get(2) ?: OPEN_HI.matchEntire(head)?.groupValues?.get(1)
+            ?: OPEN_ES.matchEntire(head)?.groupValues?.get(1)?.takeUnless { Regex("""ajustes|configuraci|config\b""").containsMatchIn(it) }
         if (open != null) {
             if (URL.matches(open)) return Plan.NewTab(asUrl(open), rest)
             // "open the settings for wifi" is not an app name; keep it to a couple of words.

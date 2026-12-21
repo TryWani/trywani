@@ -12,7 +12,7 @@ import android.util.Log
  * Conversation mode: one Gemini Live session, opened the moment "Hey Wani" is heard.
  *
  * The user's voice streams in while they talk. Gemini answers questions itself, out loud, in
- * the language it was asked (Hindi, Hinglish, English), and hands phone work to our agent
+ * the language it was asked, and hands phone work to our agent
  * through a single tool, so every action still goes through Wani's screen reading, learned
  * shortcuts and safety confirmations. Instant commands never get here (the on-device path
  * is faster); if Live fails, the caller falls back to the classic path.
@@ -86,12 +86,38 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
      */
     fun endOfSpeech(onFail: () -> Unit) {
         answered = false
+        synchronized(heardText) { heardText.setLength(0) }
         saying.setLength(0)
         fallback = onFail
         speechEndAt = SystemClock.elapsedRealtime()
         live.endAudio()
         // Still connecting: the clock for an answer starts once the session is up.
         if (live.ready) main.postDelayed(watchdog, NO_ANSWER_MS) else waitingForReady = true
+    }
+
+    private val heardText = StringBuilder()
+    @Volatile private var lastHeardAt = 0L
+    /** Only Live's transcript is wanted (an instant command runs on the phone): don't act or speak. */
+    @Volatile private var transcriptOnly = false
+    @Volatile private var responded = false
+
+    /**
+     * Ends the turn and returns what Live heard, without letting it act or answer. Live's ear is
+     * better than the on-device model for names and search words, and its transcript is usually
+     * complete ~100-300 ms after the user stops. Null if it isn't there within [timeoutMs].
+     */
+    fun transcript(timeoutMs: Long): String? {
+        if (!ready) return null
+        transcriptOnly = true
+        live.endAudio()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline && usable) {
+            val have = synchronized(heardText) { heardText.isNotBlank() }
+            // Done: it already answered (so the transcript is complete), or no new words for a moment.
+            if (have && (responded || SystemClock.elapsedRealtime() - lastHeardAt > 180)) break
+            Thread.sleep(20)
+        }
+        return synchronized(heardText) { heardText.toString().trim() }.ifEmpty { null }
     }
 
     /** The user talked over the reply and we heard it first: silence now, drop the rest of it. */
@@ -141,6 +167,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     }
 
     override fun onToolCall(id: String, goal: String) {
+        if (transcriptOnly || finished) { responded = true; return }
         firstAnswer("tool call")
         Log.i(TAG, "live: task \"$goal\"")
         host.liveHeard(goal)
@@ -150,6 +177,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     }
 
     override fun onAudio(pcm24k: ByteArray) {
+        if (transcriptOnly) { responded = true; return }
         if (finished) return
         if (dropStale) { staleChunks++; return }
         // New audio after a cut: the next reply has started.
@@ -178,7 +206,11 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         host.liveInterrupted()
     }
 
-    override fun onHeard(text: String) { host.liveHeard(text.trim()) }
+    override fun onHeard(text: String) {
+        synchronized(heardText) { heardText.append(text) }
+        lastHeardAt = SystemClock.elapsedRealtime()
+        host.liveHeard(text.trim())
+    }
 
     override fun onSaying(text: String) {
         saying.append(text)
@@ -214,14 +246,15 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         private const val NO_ANSWER_MS = 6_000L
 
         private val SYSTEM = """
-            You are Wani, a voice assistant that operates the user's Android phone. Most users are in India.
+            You are Wani, a voice assistant that operates the user's Android phone, for people anywhere in the world.
             - Anything to be done on the phone (open apps, message or call someone, search, play, order, pay,
               change a setting, read what's on screen): call run_phone_task with a clear goal. Keep names,
               amounts and the exact message text (in the language it was said). Don't ask for confirmation
               first: the phone asks the user itself before anything is sent, paid or ordered.
+            - Call run_phone_task the moment you know the task; say nothing before calling it.
             - After run_phone_task returns, say the result in one short sentence.
             - General questions: answer yourself in one short sentence.
-            - Reply in the user's language: Hindi, English or Hinglish, as they spoke.
+            - Reply in the language the user spoke, whatever it is (or the mix they used).
             - Ask a question only if you truly can't act without the answer.
             - If what you heard isn't addressed to you (background talk, TV), stay silent.
         """.trimIndent()

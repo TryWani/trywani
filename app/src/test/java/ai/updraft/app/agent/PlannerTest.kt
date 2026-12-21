@@ -32,4 +32,29 @@ class PlannerTest {
         assertNull(Planner.safeDeepLink("google.navigation:q=home"))
         assertNull(Planner.safeDeepLink("https://example.com/a b"))
     }
+
+    @Test fun `plain settings requests open their page without the model`() {
+        assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("turn on dark mode"))
+        assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("Turn off dark theme."))
+        assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("turn on battery saver"))
+        assertEquals("android.settings.DEVICE_INFO_SETTINGS", Planner.localLink("open settings and tell me which Android version this phone has"))
+        assertEquals("android.intent.action.POWER_USAGE_SUMMARY", Planner.localLink("open settings and tap battery"))
+        assertEquals("android.settings.WIFI_SETTINGS", Planner.localLink("open wifi settings"))
+        assertEquals("android.settings.DISPLAY_SETTINGS", Planner.localLink("set the screen brightness to maximum"))
+        assertEquals("android.settings.INTERNAL_STORAGE_SETTINGS", Planner.localLink("how much storage is used on this phone?"))
+    }
+
+    @Test fun `spanish and hindi settings requests too`() {
+        assertEquals("android.settings.WIFI_SETTINGS", Planner.localLink("abre los ajustes de wifi"))
+        assertEquals("android.settings.DARK_THEME_SETTINGS", Planner.localLink("activa el modo oscuro"))
+        assertEquals("android.settings.BLUETOOTH_SETTINGS", Planner.localLink("bluetooth on karo"))
+        assertNull(Planner.localLink("YouTube kholo"))
+    }
+
+    @Test fun `anything about another app is left to the model`() {
+        assertNull(Planner.localLink("search YouTube for wifi tips"))
+        assertNull(Planner.localLink("text Amit that my battery is low"))
+        assertNull(Planner.localLink("set a timer for 3 minutes"))
+        assertNull(Planner.localLink("what is dark mode"))
+    }
 }

@@ -73,12 +73,18 @@ class SpeechToText(private val context: Context) {
                 return@submit
             }
             JNI.ensureLibraryLoaded()
-            val options = arrayOf<Any>(
+            val list = mutableListOf<Any>(
                 // We decide when to run passes ourselves (see feed); don't let the engine hold them back.
                 TranscriberOption("transcription_interval", "0.1"),
                 // We keep our own copy of the audio; don't copy it back out of the engine.
                 TranscriberOption("return_audio_data", "false"),
             )
+            // How hard app and contact names pull the transcript. Measured on 8 commands with ~100
+            // names: 4 fixes some names and leaves everything else intact; 5+ starts turning
+            // ordinary words into app names ("Clock Clock Clock"). Names the hints miss are
+            // still caught by the model hearing the audio (see Agent).
+            list += TranscriberOption("keyterm_boost", KEYTERM_BOOST)
+            val options = list.toTypedArray()
             handle = JNI.moonshineLoadTranscriberFromFiles(dir.absolutePath, JNI.MOONSHINE_MODEL_ARCH_TINY_STREAMING, options)
             check(handle >= 0) { "Moonshine failed to load (${JNI.moonshineErrorToString(handle)})" }
             val loadedMs = SystemClock.elapsedRealtime() - started
@@ -266,7 +272,8 @@ class SpeechToText(private val context: Context) {
         const val RATE = 16_000
         /** Live passes every 200 ms of speech: the transcript keeps up, the final decode stays tiny. */
         private const val UPDATE_SAMPLES = RATE / 5
-        private const val MAX_KEYTERMS = 60
+        private const val MAX_KEYTERMS = 200
+        private const val KEYTERM_BOOST = "4"
         private const val ASSET_DIR = "moonshine-en"
         private const val MODEL_VERSION = "tiny-streaming-en/quantized_26_11_02"
 

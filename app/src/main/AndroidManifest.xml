@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -10,6 +11,8 @@
     <!-- "Set an alarm for 7" without opening the clock app. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Optional: "Modify system settings" lets brightness change without opening Quick Settings. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <!-- "Text Amit ...": find the contact's number. Without it the agent uses the UI instead. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- "Call mom" places the call; without it the dialer opens with the number. -->

@@ -68,8 +68,13 @@ class VoiceIsland(private val service: AccessibilityService) {
     /** "Hey Wani" heard: open up and show we're listening. */
     fun listening() = set(State.LISTENING, "Go ahead…", placeholder = true)
 
-    /** Live words while the user talks (and what was finally heard). */
-    fun heard(text: String) = set(State.LISTENING, text)
+    /**
+     * The user is talking. Their words are never shown: an on-device transcript is a rough draft
+     * (the cloud fixes names and accents), and watching it change reads as slow and wrong.
+     * The pill just listens, with the level wave.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun heard(text: String) = set(State.LISTENING, "Listening…", placeholder = true)
 
     /** What Wani is doing now. */
     fun working(text: String) = set(State.WORKING, text)

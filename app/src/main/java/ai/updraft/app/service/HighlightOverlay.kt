@@ -51,7 +51,7 @@ class HighlightOverlay(private val service: AccessibilityService) {
     /** A task started: the cursor comes on screen and stays (resting) until [end]. */
     fun begin() { view?.begin() }
 
-    /** The task is over: the cursor leaves shortly after. */
+    /** The task is over: the cursor stays where it is and stops rocking. */
     fun end() { view?.end() }
 
     /** For screenshots: the model shouldn't see our own pointer. */
@@ -99,7 +99,19 @@ class HighlightOverlay(private val service: AccessibilityService) {
                 override fun onAnimationEnd(a: android.animation.Animator) { rippleT = -1f; invalidate() }
             })
         }
-        private val hide = Runnable { visible = false; session = false; invalidate() }
+        /** The cursor never leaves the screen: after a task it just rests where it last acted. */
+        private val hide = Runnable { session = false; restingSince = now(); invalidate() }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w <= 0 || h <= 0) return
+            // First layout: show it right away. Rotation: keep it on screen.
+            if (x < 0 || oldw <= 0) { x = w * 0.5f; y = h * 0.62f }
+            x = x.coerceIn(size * 0.5f, w - size * 0.5f)
+            y = y.coerceIn(size * 0.5f, h - size * 1.5f)
+            visible = true
+            invalidate()
+        }
 
         /** True while a task runs: no auto-hide, and the idle rocking while it thinks. */
         private var session = false
@@ -127,7 +139,7 @@ class HighlightOverlay(private val service: AccessibilityService) {
         fun end() {
             session = false
             removeCallbacks(hide)
-            postDelayed(hide, 900)
+            postDelayed(hide, 300)
         }
 
         fun show(rect: Rect, label: String) {
@@ -153,9 +165,8 @@ class HighlightOverlay(private val service: AccessibilityService) {
             })
             restingSince = Long.MAX_VALUE
             move.start()
-            // During a task the cursor stays until the task ends; a lone action (adb) fades after 4 s.
+            // Always on screen; outside a task it just stops rocking.
             removeCallbacks(hide)
-            if (!session) postDelayed(hide, 4000)
         }
 
         /** Degrees of idle rock: two sines (4.8 s period), eased in after the cursor comes to rest. */

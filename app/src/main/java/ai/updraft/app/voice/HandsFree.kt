@@ -129,7 +129,16 @@ class HandsFree(
     fun listenForFollowUp(timeoutMs: Int = FOLLOW_UP_TIMEOUT_MS) { commandTimeoutMs = timeoutMs; pendingMode = Mode.COMMAND }
 
     /** [whileSpeaking]: our text-to-speech is talking, so its own words must not wake us. */
-    fun waitForWakeWord(whileSpeaking: Boolean = false) { pendingStrict = whileSpeaking; pendingMode = Mode.WAKE }
+    fun waitForWakeWord(whileSpeaking: Boolean = false) { pendingStrict = whileSpeaking; pendingMode = Mode.WAKE; refreshKeyterms() }
+
+    /**
+     * Speech hints (app and contact names) for the next command. Loading them into Moonshine
+     * takes ~0.8 s when they changed, so it happens here, between commands, and never between
+     * "Hey Wani" and the user's first word.
+     */
+    fun refreshKeyterms() {
+        Thread({ runCatching { stt.setKeyterms(listOf("Wani") + keyterms()) } }, "updraft-keyterms").apply { isDaemon = true }.start()
+    }
     fun pause() { pendingMode = Mode.PAUSED }
 
     /** A conversation reply starts playing: keep listening, so the user can interrupt it. */
@@ -144,6 +153,7 @@ class HandsFree(
     private fun loop() {
         LibVosk.setLogLevel(LogLevel.WARNINGS)
         val model = Model((unpackModel() ?: return).absolutePath)
+        refreshKeyterms()
         val wake = Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR)
         var lastWakeHeard = ""
         // Live words so far: the end-of-speech check looks at how the sentence ends.
@@ -152,7 +162,6 @@ class HandsFree(
         // the moment the speaker stops.
         fun beginCommand() {
             partialText = ""
-            stt.setKeyterms(listOf("Updraft") + keyterms())
             stt.begin { partial ->
                 val clean = SpeechToText.withoutWakeWord(partial)
                 partialText = clean
@@ -420,11 +429,11 @@ class HandsFree(
          * Silence after speech that ends a command: the one delay we can't transcribe away, since
          * the user might still be mid-sentence. Short = snappy; too short cuts people off.
          */
-        private const val END_OF_SPEECH_MS = 700
+        private const val END_OF_SPEECH_MS = 600
         /** Silero VAD agrees the line is over: a shorter pause is enough. */
-        private const val VAD_END_OF_SPEECH_MS = 450
+        private const val VAD_END_OF_SPEECH_MS = 350
         /** The sentence ends on "and", "to", "that"...: they are still thinking. */
-        private const val UNFINISHED_SPEECH_MS = 1_400
+        private const val UNFINISHED_SPEECH_MS = 1_000
         /** VAD heard no speech this long, whatever the energy says (background noise). */
         private const val VAD_ONLY_END_MS = 1_200
         private const val FIRST_TURN_TIMEOUT_MS = 5_000
