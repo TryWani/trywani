@@ -23,7 +23,7 @@ interface AgentHost {
     fun confirm(question: String): Boolean
     /** Short progress line shown on screen. */
     fun status(text: String)
-    /** JPEG of the current screen without Updraft's own overlays, or null if unavailable. */
+    /** JPEG of the current screen without Wani's own overlays, or null if unavailable. */
     fun screenshot(): ByteArray?
     /** The spoken goal, once the model has heard it. */
     fun heard(text: String) = Unit
@@ -185,7 +185,7 @@ class Agent(
                 // Said near the phone but not to it (a plan, a chat, the TV): do nothing. Acting on
                 // "we should send the draft to the team" once started composing an email.
                 if (json?.optBoolean("for_me", true) == false) {
-                    Log.i(TAG, "not a request to Updraft: \"$heard\"")
+                    Log.i(TAG, "not a request to Wani: \"$heard\"")
                     return TaskResult(false, "Sorry, I didn't catch that.", 0)
                 }
                 goal = heard
@@ -334,7 +334,7 @@ class Agent(
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot
-            // Unknown foreground (e.g. Updraft's own screen) is not "blank": a screen that reads the
+            // Unknown foreground (e.g. Wani's own screen) is not "blank": a screen that reads the
             // same three times running is settled, whatever it is. Treating it as blank used to
             // burn the full 2 s timeout on every step.
             val blank = snap == null || snap.elements.size < 2
@@ -554,7 +554,7 @@ class Agent(
         const val MAX_ESCALATIONS = 4
 
         val SYSTEM_PROMPT = """
-            You are Updraft, an assistant that operates an Android phone for the user.
+            You are Wani, an assistant that operates an Android phone for the user.
             Each turn you see the GOAL, what you have DONE SO FAR, and the SCREEN NOW as a numbered list:
               [index] Role "label" #view-id @x,y {flags}
             @x,y is the element's centre in 0-1000 screen coordinates (x across, y down) - the
@@ -569,7 +569,7 @@ class Agent(
             every target on SCREEN NOW (e.g. ["type 2 hello", "tap 5"]). After anything that opens a new
             screen, stop the list - you'll see the new screen next turn. done/fail/ask must be alone.
             If the GOAL comes as AUDIO, add "heard": "<exactly what was said, in the speaker's language>"
-            to your JSON and act on it. "Hey Updraft" is just the wake word - leave it out of "heard".
+            to your JSON and act on it. "Hey Wani" is just the wake word - leave it out of "heard".
             If there is no clear speech (or only the wake word), reply {"heard": "", "actions": ["fail"]}.
             Also add "for_me": true only if it is a request or question addressed to you, the phone
             assistant ("open…", "message…", "what's…", "can you…"). Statements, plans, chat with

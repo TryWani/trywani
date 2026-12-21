@@ -17,7 +17,7 @@ import android.widget.RemoteViews
 import ai.updraft.app.R
 
 /**
- * Ways to start talking besides "Hey Updraft": a Quick Settings tile, a home-screen widget and
+ * Ways to start talking besides "Hey Wani": a Quick Settings tile, a home-screen widget and
  * the notification. They all end up here. Works only while the accessibility service is on;
  * otherwise we take the user to the switch.
  */

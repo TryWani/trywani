@@ -7,7 +7,7 @@ import org.json.JSONObject
 import java.io.File
 
 /**
- * What Updraft did, one JSON line per task in files/activity.jsonl, so the user can look back.
+ * What Wani did, one JSON line per task in files/activity.jsonl, so the user can look back.
  * Only the goal, outcome and short action names: never screen content or typed text.
  * Kept to about [maxLines] lines; older ones are dropped.
  */
@@ -63,7 +63,8 @@ class ActivityLog(private val file: File, private val maxLines: Int = MAX_LINES)
         if (lines.size > maxLines + maxLines / 10) {
             val tmp = File(file.path + ".tmp")
             tmp.writeText(lines.takeLast(maxLines).joinToString("\n", postfix = "\n"))
-            tmp.renameTo(file)
+            // Replace in one step (File.renameTo won't overwrite on every platform).
+            java.nio.file.Files.move(tmp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
         }
     }
 

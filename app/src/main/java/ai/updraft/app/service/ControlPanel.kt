@@ -1,6 +1,10 @@
 package ai.updraft.app.service
 
 import ai.updraft.app.ui.Brand
+import ai.updraft.app.ui.IconView
+import ai.updraft.app.ui.Ui
+import ai.updraft.app.ui.Ui.style
+import ai.updraft.app.ui.WaveView
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.graphics.Color
@@ -27,6 +31,7 @@ class ControlPanel(
     private val dp = service.resources.displayMetrics.density
     private var root: LinearLayout? = null
     private lateinit var status: TextView
+    private lateinit var wave: WaveView
     private lateinit var stop: Button
     private lateinit var confirmRow: LinearLayout
     private lateinit var question: TextView
@@ -34,27 +39,34 @@ class ControlPanel(
 
     fun attach() {
         if (root != null) return
-        status = TextView(service).apply { setTextColor(Brand.CLOUD); textSize = 14f }
+        status = TextView(service).apply { maxLines = 3; setLineSpacing(0f, 1.15f) }.style(15f, 500, Brand.CLOUD)
+        wave = WaveView(service, 12, Brand.THERMAL_LIGHT).apply { visibility = View.GONE }
         stop = pill("Stop", Brand.GHOST) { onStop() }
         val statusRow = row().apply {
+            addView(IconView(service), LinearLayout.LayoutParams(px(34), px(34)).apply { marginEnd = px(12) })
             addView(status, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(stop)
+            addView(wave, LinearLayout.LayoutParams(px(44), px(18)).apply { marginStart = px(8) })
+            addView(stop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, px(38)).apply { marginStart = px(8) })
         }
-        question = TextView(service).apply { setTextColor(Brand.CLOUD); textSize = 16f; setPadding(0, px(8), 0, px(8)) }
+        question = TextView(service).apply { setPadding(0, px(14), 0, px(12)); setLineSpacing(0f, 1.2f) }.style(16f, 600, Brand.CLOUD)
         confirmRow = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             addView(question)
             addView(row().apply {
-                addView(pill("Not now", Brand.GHOST) { reply(false) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(pill("Not now", Brand.GHOST) { reply(false) }, LinearLayout.LayoutParams(0, px(46), 1f))
                 addView(View(service), LinearLayout.LayoutParams(px(10), 1))
-                addView(pill("Allow", Brand.THERMAL) { reply(true) }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                addView(pill("Allow", Brand.THERMAL) { reply(true) }, LinearLayout.LayoutParams(0, px(46), 1f))
             })
         }
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(px(16), px(10), px(10), px(10))
-            background = GradientDrawable().apply { cornerRadius = px(20).toFloat(); setColor(Brand.INK_GLASS) }
+            setPadding(px(12), px(12), px(12), px(12))
+            background = GradientDrawable().apply {
+                cornerRadius = px(26).toFloat(); setColor(Brand.INK_GLASS)
+                setStroke(px(1), Color.argb(0x1F, 0xFF, 0xFF, 0xFF))
+            }
+            elevation = px(8).toFloat()
             addView(statusRow)
             addView(confirmRow)
             visibility = View.GONE
@@ -70,7 +82,15 @@ class ControlPanel(
             horizontalMargin = 0f
             y = px(36)
         }
-        val wrapper = LinearLayout(service).apply { setPadding(px(12), 0, px(12), 0); addView(card) }
+        // Room for the card's shadow; capped width so it stays a card on tablets and in landscape.
+        val maxWidth = px(560)
+        val wrapper = object : LinearLayout(service) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val side = ((MeasureSpec.getSize(widthMeasureSpec) - maxWidth) / 2).coerceAtLeast(0) + px(12)
+                setPadding(side, px(4), side, px(12))
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }.apply { addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)) }
         wm.addView(wrapper, params)
         root = card
     }
@@ -85,6 +105,8 @@ class ControlPanel(
     fun show(text: String) {
         val card = root ?: return
         status.text = text
+        // Live voice: show the bars while listening or while the words come in.
+        wave.visibility = if (text.startsWith("Listening") || text.startsWith("“")) View.VISIBLE else View.GONE
         // Stop only makes sense while something is running.
         stop.visibility = if (isActive()) View.VISIBLE else View.GONE
         card.visibility = View.VISIBLE
@@ -135,10 +157,13 @@ class ControlPanel(
     private fun pill(label: String, color: Int, onClick: () -> Unit) = Button(service).apply {
         text = label
         isAllCaps = false
-        setTextColor(Color.WHITE)
-        background = GradientDrawable().apply { cornerRadius = px(18).toFloat(); setColor(color) }
-        minHeight = px(40); minimumHeight = px(40)
-        setPadding(px(16), 0, px(16), 0)
+        style(15f, 600, Color.WHITE)
+        val shape = if (color == Brand.THERMAL) Ui.gradient(px(23).toFloat(), Brand.THERMAL_LIGHT, Brand.THERMAL_DEEP)
+            else GradientDrawable().apply { cornerRadius = px(23).toFloat(); setColor(color) }
+        background = Ui.pressable(shape)
+        stateListAnimator = null
+        minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+        setPadding(px(18), 0, px(18), 0)
         setOnClickListener { onClick() }
     }
 

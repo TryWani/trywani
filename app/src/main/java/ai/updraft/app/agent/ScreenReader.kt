@@ -99,7 +99,7 @@ object ScreenReader {
         // the real content. We only note that it is open.
         val keyboardOpen = windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         // Small system strips (status bar, the green "microphone in use" dot that is always on
-        // while "Hey Updraft" listens) are noise; big system windows (notification shade) stay.
+        // while "Hey Wani" listens) are noise; big system windows (notification shade) stay.
         val minSystemHeight = screenH * 0.15
         val contentWindows = windows.filter { w ->
             w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD &&

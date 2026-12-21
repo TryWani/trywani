@@ -13,7 +13,7 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * A click-through layer drawn above every app with Updraft's cursor, showing what it touches.
+ * A click-through layer drawn above every app with Wani's cursor, showing what it touches.
  * Must be used from the main thread.
  */
 class HighlightOverlay(private val service: AccessibilityService) {
@@ -58,7 +58,7 @@ class HighlightOverlay(private val service: AccessibilityService) {
     fun setHidden(hidden: Boolean) { view?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE }
 
     /**
-     * Updraft's cursor: the logo as a pointer that glides to each target, then ripples orange
+     * Wani's cursor: the mascot as a pointer that glides to each target, then ripples orange
      * where it touches. One moving pointer is easier to follow than boxes flashing around.
      */
     companion object {
@@ -68,13 +68,13 @@ class HighlightOverlay(private val service: AccessibilityService) {
     }
 
     /**
-     * Updraft's cursor: the logo as a pointer that glides to each target and rings where it
+     * Wani's cursor: the logo as a pointer that glides to each target and rings where it
      * touches. While it waits it rocks gently around its tip, so it reads as alive, not stuck
      * (idle motion after Joyride's CursorIdle, MIT, see THIRD_PARTY_NOTICES).
      */
     private class TargetView(context: Context) : View(context) {
         private val density = resources.displayMetrics.density
-        private val size = 34 * density
+        private val size = 30 * density
         private val ripple = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = Brand.THERMAL }
         private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val chip = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Brand.INK }

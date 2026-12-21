@@ -55,7 +55,7 @@ object FastPath {
     const val SEND_EMAIL = "tap Send to send the email"
     const val SAVE_EVENT = "tap Save to add the event"
 
-    private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?(up\s*draft[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
+    private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?((?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni)[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
     private val OPEN_EN = Regex("""^(open|launch|start|go to)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
     // Hindi / Hinglish: "youtube kholo", "youtube open karo", "youtube chalao"
     private val OPEN_HI = Regex("""^(.+?)\s+(?:app\s+)?(kholo|khol do|open karo|open kar do|chalao|chala do|खोलो|खोल दो)$""")

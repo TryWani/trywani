@@ -22,9 +22,9 @@ import kotlin.concurrent.thread
 import kotlin.math.abs
 
 /**
- * Hands-free voice: one microphone stream that is always open while Updraft is on.
+ * Hands-free voice: one microphone stream that is always open while Wani is on.
  *
- *  - [Mode.WAKE]: an offline recognizer (Vosk) only listens for "Hey Updraft". Nothing leaves
+ *  - [Mode.WAKE]: an offline recognizer (Vosk) only listens for "Hey Wani". Nothing leaves
  *    the phone in this mode.
  *  - [Mode.COMMAND]: after the wake word (or a bubble tap, or a follow-up turn) we record until
  *    the speaker stops talking. The audio streams into on-device Moonshine as it arrives, so the
@@ -83,7 +83,7 @@ class HandsFree(
     @Volatile private var commandTimeoutMs = FIRST_TURN_TIMEOUT_MS
     @Volatile private var pendingMode: Mode? = null
     @Volatile private var pendingStrict = false
-    /** Waiting for the wake word while our text-to-speech talks: only a clear "Hey Updraft" counts. */
+    /** Waiting for the wake word while our text-to-speech talks: only a clear "Hey Wani" counts. */
     @Volatile private var strictWake = false
     /** Live cut its reply short because it heard the user (handled on the mic thread). */
     @Volatile private var serverBarge = false
@@ -185,7 +185,7 @@ class HandsFree(
         val ns = if (NoiseSuppressor.isAvailable()) runCatching { NoiseSuppressor.create(rec.audioSessionId)?.apply { setEnabled(false) } }.getOrNull() else null
         Log.i(TAG, "echo canceller ${if (aec != null) "on (${aec.enabled})" else "unavailable"}, noise suppressor ${if (ns != null) "ready" else "unavailable"}")
         rec.startRecording()
-        Log.i(TAG, "hands-free on (say \"Hey Updraft\")")
+        Log.i(TAG, "hands-free on (say \"Hey Wani\")")
         if (pendingMode == null && mode == Mode.PAUSED) pendingMode = Mode.WAKE
 
         val frame = ShortArray(FRAME)
@@ -291,7 +291,7 @@ class HandsFree(
                             lastWakeHeard = said
                             Log.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
                         }
-                        // While our voice plays: only the full "Hey Updraft", and only if stage 2 agrees.
+                        // While our voice plays: only the full "Hey Wani", and only if stage 2 agrees.
                         val strictMiss = strictWake && (!isFullWakePhrase(said) || !stt.ready)
                         if (isWakePhrase(said) && strictMiss) {
                             Log.i(TAG, "wake word ignored while speaking: \"$said\" (peak $peak)")
@@ -446,24 +446,25 @@ class HandsFree(
         private const val ASSET_DIR = "vosk-en"
         private const val MODEL_VERSION = "small-en-us-0.15"
         /**
-         * A tiny grammar keeps false wakes down: anything else is "[unk]". The decoys give
-         * near-miss speech ("update", "after", "draft") somewhere else to go than "up draft".
+         * "Wani" isn't in the small model's vocabulary; it reliably comes out as "wah knee" (or
+         * "wan knee" / "won knee"). Only the full phrase wakes it ("Hey Wani", "Okay Wani"): a bare
+         * "Wani" in conversation or on TV doesn't. The bare form and the decoys ("one", "want",
+         * "money", "knee") give near-miss speech somewhere else to go than the wake phrase.
          */
-        private const val WAKE_GRAMMAR = """["hey updraft", "updraft", "hey up draft", "up draft", "okay updraft",
-            "update", "upgrade", "uplift", "after", "draft", "drafted", "laughed", "aircraft", "hey", "okay", "up", "the", "a", "[unk]"]"""
+        private const val WAKE_GRAMMAR = """["hey wah knee", "hey wan knee", "hey won knee", "okay wah knee", "okay wan knee",
+            "wah knee", "wan knee", "won knee", "one", "want", "wanna", "money", "honey", "johnny", "knee", "any",
+            "hey", "okay", "the", "a", "[unk]"]"""
 
-        private val WAKE = Regex("""(?:^|\s)(?:hey |okay )?up ?draft(?: \[unk\]){0,2}$""")
+        private val WAKE = Regex("""(?:^|\s)(?:hey|okay) w(?:ah|an|on) knee(?: \[unk\]){0,2}$""")
 
         /**
          * The wake phrase has to end what was heard (a command said straight after it shows up as
-         * one or two "[unk]"); "draft" alone or "up draft the" doesn't count.
+         * one or two "[unk]"), and needs its "hey"/"okay": "wah knee" alone doesn't count.
          */
         fun isWakePhrase(said: String): Boolean = WAKE.containsMatchIn(said.trim())
 
-        private val FULL_WAKE = Regex("""(?:^|\s)(?:hey|okay) up ?draft(?: \[unk\]){0,2}$""")
-
-        /** "Hey/Okay Updraft", not a bare "Updraft": the bar while our own voice is playing. */
-        fun isFullWakePhrase(said: String): Boolean = FULL_WAKE.containsMatchIn(said.trim())
+        /** The bar while our own voice is playing. The same full phrase as [isWakePhrase]. */
+        fun isFullWakePhrase(said: String): Boolean = isWakePhrase(said)
 
         private val UNFINISHED = Regex(
             """\b(and|or|but|to|that|the|a|an|for|with|of|on|in|at|by|from|about|my|is|are|saying|say|tell|message|send|call|text|search|play|open|set|book|order|pay|like|if|so|then|also|please|um|uh|hmm)[\s,.…]*$""",

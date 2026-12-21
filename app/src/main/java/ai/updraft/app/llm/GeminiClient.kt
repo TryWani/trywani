@@ -202,7 +202,7 @@ class GeminiClient(
         private val HEAR_PROMPT = """
             You hear a short voice command spoken to "Updraft", a phone assistant, in India.
             Reply with JSON only: {"text": "<what was said>", "for_assistant": true|false}.
-            - Leave out the wake word "Hey Updraft".
+            - Leave out the wake word "Hey Wani".
             - Hindi or Hinglish: write it in Roman letters as people type it ("YouTube kholo", "Amit ko message karo").
             - Spell names of people, apps and places correctly ("Amit Rai", "WhatsApp", "Swiggy").
             - for_assistant = false if it is background conversation, TV, music, or someone talking to another person.

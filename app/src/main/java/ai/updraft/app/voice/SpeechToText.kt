@@ -178,8 +178,8 @@ class SpeechToText(private val context: Context) {
 
     /**
      * Second-stage wake check: transcribes the ~1.5 s before the wake listener fired and looks for
-     * something that sounds like "Updraft". The first stage (a tiny grammar) is fast but also says
-     * "up draft" for random speech; this rejects that in ~50-150 ms, before we chime.
+     * something that sounds like "Wani". The first stage (a tiny grammar) is fast but also says
+     * "hey wah knee" for random speech; this rejects that in ~50-150 ms, before we chime.
      * Returns true when unsure (model not ready, timeout): a missed wake is worse than a rare false one.
      */
     fun verifyWake(pcm: ShortArray): Future<Boolean> {
@@ -270,17 +270,18 @@ class SpeechToText(private val context: Context) {
         private const val ASSET_DIR = "moonshine-en"
         private const val MODEL_VERSION = "tiny-streaming-en/quantized_26_11_02"
 
-        private val WAKE_PREFIX = Regex("""^\s*(?:(?:hey|hi|okay|ok)[,\s]+)?up\s*-?\s*draft\b[\s,.!?:;-]*""", RegexOption.IGNORE_CASE)
+        private val WAKE_PREFIX = Regex("""^\s*(?:(?:hey|hi|okay|ok)[,\s]+)?(?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni|wah?\s+knee|won\s+knee)\b[\s,.!?:;-]*""", RegexOption.IGNORE_CASE)
 
-        /** A lone leading fragment ("8.", "Aft,") before the real command: the tail end of "…draft". */
+        /** A lone leading fragment ("8.", "Nee,") before the real command: the tail end of the wake word. */
         private val STRAY_LEAD = Regex("""^\s*[\w']{1,8}[.,!?]\s+(?=\S+\s+\S)""")
 
         /** Loose on purpose: accents vary, and the tiny model spells the name many ways. */
         /** Peak level above which an unclear wake clip still counts (someone spoke up at the phone). */
         private const val LOUD_UNCLEAR_WAKE = 6000
 
+        /** Ways the tiny model spells "Wani": Wani, Wanee, Wanny, Vani, Vaani, Wah knee, Juani, Johnny… */
         private val WAKE_SOUNDS = Regex(
-            """\b(up|ab|app|op|ap|uh|of|hub|but)\s*-?\s*[dt]?\s*r[aeiou]|dra|raft|graft|drift|updat|uplift|uptr|updr|upd""",
+            """\b(?:w|v|wh|j|y)u?a+h?\s*-?\s*n+(?:i|ee|ie|y|ey|e)\b|\b(?:wah|wan|won|wa|va)\s+(?:knee|ni|nee)\b|\bwan(?:i|ee|ie|ny)|\bjohnn?y\b|\bwonn?(?:y|ie)\b|\bbonn?(?:y|ie)\b""",
             RegexOption.IGNORE_CASE,
         )
 

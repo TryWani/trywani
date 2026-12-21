@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Updraft" parent="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <!-- Android 12+ launch splash: the icon on mist. -->
+        <item name="android:windowBackground">@color/mist</item>
+        <item name="android:colorAccent">@color/thermal</item>
+        <item name="android:colorPrimary">@color/ink</item>
+        <item name="android:textColorHighlight">#55FF6A14</item>
+        <item name="android:windowSplashScreenBackground">@color/mist</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/thermal</item>
+    </style>
+</resources>

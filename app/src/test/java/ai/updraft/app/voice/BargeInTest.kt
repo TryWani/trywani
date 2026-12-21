@@ -84,9 +84,9 @@ class BargeInTest {
     }
 
     @Test fun `full wake phrase is needed while speaking`() {
-        assertTrue(HandsFree.isFullWakePhrase("hey updraft"))
-        assertTrue(HandsFree.isFullWakePhrase("okay up draft [unk]"))
-        assertFalse(HandsFree.isFullWakePhrase("updraft"))
-        assertFalse(HandsFree.isFullWakePhrase("the up draft"))
+        assertTrue(HandsFree.isFullWakePhrase("hey wah knee"))
+        assertTrue(HandsFree.isFullWakePhrase("okay wan knee [unk]"))
+        assertFalse(HandsFree.isFullWakePhrase("wah knee"))
+        assertFalse(HandsFree.isFullWakePhrase("the wah knee"))
     }
 }

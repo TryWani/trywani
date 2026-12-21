@@ -12,7 +12,7 @@ import ai.updraft.app.service.UpdraftService
 import java.io.File
 
 /**
- * Debug builds only: drive Updraft from a computer over adb.
+ * Debug builds only: drive Wani from a computer over adb.
  *
  *   adb shell am broadcast -a ai.updraft.CMD -p ai.updraft.app --es cmd "read"
  *   adb shell am broadcast -a ai.updraft.ASK -p ai.updraft.app --es goal "turn on dark mode"
@@ -53,7 +53,7 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             }
             ACTION_HEAR -> {
                 // Plays files/hear.wav into the always-on mic loop, as if spoken near the phone
-                // ("Hey Updraft, open YouTube"): tests the wake word + command end to end.
+                // ("Hey Wani, open YouTube"): tests the wake word + command end to end.
                 val wav = File(service.filesDir, "hear.wav").takeIf { it.exists() }?.readBytes()
                     ?: run { write("FAIL no files/hear.wav"); return }
                 write(if (service.debugHear(wav)) "PLAYING hear.wav" else "FAIL hands-free is off")

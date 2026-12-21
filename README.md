@@ -1,6 +1,6 @@
-# Updraft
+# Wani
 
-Voice + screen agent for Android: say what you want, Updraft reads the screen and taps, types and scrolls for you.
+Voice + screen agent for Android: say what you want, Wani reads the screen and taps, types and scrolls for you.
 
 ## Status: step 3 — voice works (hold the floating mic, speak, it does it and answers aloud)
 
@@ -8,7 +8,7 @@ Voice + screen agent for Android: say what you want, Updraft reads the screen an
 - `agent/Executor.kt` runs actions (tap, type, scroll, swipe, back/home, open app) with safety checks:
   targets are re-checked right before input, no automatic retries, a stop flag blocks all input.
 - `service/HighlightOverlay.kt` shows what is about to be touched.
-- Kill switch: press **Volume Down** while Updraft is acting.
+- Kill switch: press **Volume Down** while Wani is acting.
 
 ## Build & run (emulator)
 
@@ -18,7 +18,7 @@ scripts/fetch-models.sh      # offline wake-word model (Vosk, 68 MB)
 scripts/fetch-moonshine.sh   # on-device speech-to-text model (Moonshine Tiny Streaming, 45 MB)
 ./gradlew assembleDebug        # or: ./gradlew installDebug (picks the phone's ABI)
 adb install -r app/build/outputs/apk/debug/app-arm64-v8a-debug.apk   # or app-universal-debug.apk
-# enable the service (emulator / dev only; on a phone use Settings > Accessibility > Updraft)
+# enable the service (emulator / dev only; on a phone use Settings > Accessibility > Wani)
 adb shell settings put secure enabled_accessibility_services ai.updraft.app/ai.updraft.app.service.UpdraftService
 ```
 
@@ -27,7 +27,7 @@ each with its own versionCode. The speech models are bundled when the fetch scri
 (instant voice on first start). `./gradlew assembleDebug -Pupdraft.bundleModels=false` leaves them
 out (~31 MB instead of ~113 MB for arm64): the app then downloads them on first run
 (`voice/ModelStore.kt`, ~86 MB, SHA-256 checked, resumes after failures). Voice is off until they
-are in; typed commands work meanwhile. `adb logcat -s Updraft | grep model` shows progress.
+are in; typed commands work meanwhile. `adb logcat -s Wani | grep model` shows progress.
 
 | debug APK              | models bundled | without models |
 |------------------------|---------------:|---------------:|

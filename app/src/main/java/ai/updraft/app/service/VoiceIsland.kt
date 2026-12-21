@@ -23,7 +23,7 @@ import kotlin.math.sin
 
 /**
  * The live voice surface: an ink pill that grows out of the front camera's punch-hole, like a
- * "dynamic island". It shows that Updraft is listening, the words as they are heard, what it is
+ * "dynamic island". It shows that Wani is listening, the words as they are heard, what it is
  * doing, and how the task ended, then shrinks back into the camera.
  *
  * Never touchable (it sits over the status bar, where people pull down notifications); Stop
@@ -65,13 +65,13 @@ class VoiceIsland(private val service: AccessibilityService) {
         view = null
     }
 
-    /** "Hey Updraft" heard: open up and show we're listening. */
+    /** "Hey Wani" heard: open up and show we're listening. */
     fun listening() = set(State.LISTENING, "Go ahead…", placeholder = true)
 
     /** Live words while the user talks (and what was finally heard). */
     fun heard(text: String) = set(State.LISTENING, text)
 
-    /** What Updraft is doing now. */
+    /** What Wani is doing now. */
     fun working(text: String) = set(State.WORKING, text)
 
     /** How it ended; shrinks back into the camera after a moment. */
@@ -223,7 +223,13 @@ class VoiceIsland(private val service: AccessibilityService) {
             val side = px(16).toFloat()
 
             // Left of the camera: the mark, and a small state label.
-            Brand.drawLogo(canvas, shape.left + side + px(10), rowCy, px(22).toFloat(), arrow = withAlpha(Brand.CLOUD, a), swoosh = withAlpha(Brand.THERMAL, a))
+            run {
+                // The app icon (thermal tile + mascot), faded in with the rest of the content.
+                val cx = shape.left + side + px(10); val r = px(13).toFloat()
+                canvas.saveLayerAlpha(cx - r, rowCy - r, cx + r, rowCy + r, a)
+                Brand.drawIcon(canvas, cx, rowCy, px(24).toFloat(), tile = true)
+                canvas.restore()
+            }
             labelPaint.alpha = a
             val label = when (state) {
                 State.LISTENING -> "LISTENING"

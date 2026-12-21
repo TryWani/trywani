@@ -10,7 +10,7 @@ import kotlin.math.hypot
 /**
  * Learned shortcuts: every task the agent finishes is remembered as the exact taps and typing
  * that worked, keyed by what was asked. The next time the same kind of request comes in
- * ("add a Farmhouse pizza from Dominos on Swiggy" after a Margherita one), Updraft replays
+ * ("add a Farmhouse pizza from Dominos on Swiggy" after a Margherita one), Wani replays
  * those steps directly - no model calls - and only hands over to the agent if a screen
  * looks different from last time. Each run that needed the agent re-teaches the shortcut.
  *
