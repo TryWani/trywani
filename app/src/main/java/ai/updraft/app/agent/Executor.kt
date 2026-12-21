@@ -390,8 +390,7 @@ class Executor(
         checkNotStopped()
         val u = Uri.parse(uri)
         val scheme = u.scheme?.lowercase() ?: return ActionResult.fail("link needs a full uri, like geo:0,0?q=cafe or https://...")
-        // intent: uris can name any component, including ones that act without showing anything.
-        if (scheme in setOf("intent", "javascript", "file", "content")) return ActionResult.fail("$scheme: links are not allowed")
+        if (!SafetyGate.isAllowedLink(uri)) return ActionResult.fail("link is not allowed: $uri")
         val intent = when (scheme) {
             "tel" -> Intent(Intent.ACTION_DIAL, u)
             "smsto", "sms", "mailto" -> Intent(Intent.ACTION_SENDTO, u).apply {

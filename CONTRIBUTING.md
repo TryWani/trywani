@@ -5,9 +5,9 @@ send changes.
 
 ## Ways to contribute
 
-- **Report a bug.** Use the [bug report form](https://github.com/Rohit-3D2Y/trywani/issues/new?template=bug_report.yml).
+- **Report a bug.** Use the [bug report form](https://github.com/TryWani/trywani/issues/new?template=bug_report.yml).
   Include what you said or typed, the phone and Android version, and logs if you can.
-- **Suggest a feature.** Use the [feature request form](https://github.com/Rohit-3D2Y/trywani/issues/new?template=feature_request.yml).
+- **Suggest a feature.** Use the [feature request form](https://github.com/TryWani/trywani/issues/new?template=feature_request.yml).
 - **Add or improve an app playbook.** No Kotlin needed. See [docs/playbooks.md](docs/playbooks.md).
 - **Fix a bug or build a feature.** For anything larger than a small fix, open an issue first so we can
   agree on the approach.

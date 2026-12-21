@@ -1,10 +1,12 @@
 package ai.updraft.app.debug
 
+import android.Manifest
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
+import android.os.Build
 import android.util.Log
 import ai.updraft.app.ActivityLog
 import ai.updraft.app.Prefs
@@ -118,7 +120,11 @@ class DebugBridge private constructor(private val service: UpdraftService) : Bro
             val filter = IntentFilter().apply {
                 listOf(ACTION_CMD, ACTION_STOP, ACTION_RESUME, ACTION_ASK, ACTION_ALLOW, ACTION_DENY, ACTION_SETKEY, ACTION_VOICE, ACTION_HEAR, ACTION_MUTE, ACTION_UNMUTE, ACTION_TALK, ACTION_LIVE, ACTION_LOG).forEach(::addAction)
             }
-            service.registerReceiver(bridge, filter, Context.RECEIVER_EXPORTED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                service.registerReceiver(bridge, filter, Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED)
+            } else {
+                service.registerReceiver(bridge, filter, Manifest.permission.DUMP, null)
+            }
             return bridge
         }
     }

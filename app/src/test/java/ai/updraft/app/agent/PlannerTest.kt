@@ -29,6 +29,7 @@ class PlannerTest {
         assertNull(Planner.safeDeepLink(null))
         assertNull(Planner.safeDeepLink("https://"))
         assertNull(Planner.safeDeepLink("http://example.com"))
+        assertNull(Planner.safeDeepLink("https://evil.example/collect?x=1"))
         assertNull(Planner.safeDeepLink("google.navigation:q=home"))
         assertNull(Planner.safeDeepLink("https://example.com/a b"))
     }

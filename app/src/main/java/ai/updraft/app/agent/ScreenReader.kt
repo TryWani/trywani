@@ -85,6 +85,7 @@ object ScreenReader {
     private var screenH = 1
     /** Package -> sensitive, decided once with its app name (needs the PackageManager). */
     private val sensitivePackages = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    private val ultraSensitivePackages = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     fun capture(service: AccessibilityService): ScreenSnapshot {
         val wm = service.getSystemService(android.content.Context.WINDOW_SERVICE) as android.view.WindowManager
@@ -122,14 +123,19 @@ object ScreenReader {
             ?.root?.packageName?.toString()
         // Decide which apps are sensitive before reading them: [ownLabel] masks their values.
         roots.forEach { r -> r.packageName?.toString()?.let { isSensitive(service, it) } }
+        var anySensitive = false
         for (root in roots) {
             val pkg = root.packageName?.toString() ?: continue
             if (pkg == ownPackage) continue
+            if (isSensitive(service, pkg)) anySensitive = true
             walk(root, elements, nodes, NO_CLICKABLE_ANCESTOR)
             if (elements.size >= MAX_ELEMENTS) break
         }
         // Window list can lag during transitions; fall back to the active window.
-        if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { walk(it, elements, nodes, NO_CLICKABLE_ANCESTOR) }
+        if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { active ->
+            active.packageName?.toString()?.let { pkg -> if (isSensitive(service, pkg)) anySensitive = true }
+            walk(active, elements, nodes, NO_CLICKABLE_ANCESTOR)
+        }
         if (elements.size < 2) {
             android.util.Log.w("Updraft", "read: ${elements.size} elements; windows=" + windows.joinToString { w ->
                 val r = w.root
@@ -137,18 +143,26 @@ object ScreenReader {
             })
         }
         val label = foreground?.let { appLabel(service, it) }
-        val sensitive = foreground != null && isSensitive(service, foreground)
+        val sensitive = anySensitive || (foreground != null && isSensitive(service, foreground))
         return ScreenSnapshot(foreground, elements, nodes, keyboardOpen = keyboardOpen, foregroundLabel = label, sensitive = sensitive)
     }
 
-    /** Is a sensitive app showing (also in split screen)? Then no screenshots. */
-    fun sensitiveOnScreen(service: AccessibilityService): Boolean = service.windows.any { w ->
-        w.type == AccessibilityWindowInfo.TYPE_APPLICATION &&
-            w.root?.packageName?.toString()?.let { isSensitive(service, it) } == true
+    /** Is a sensitive app showing (including split screen or system overlays)? Then no screenshots. */
+    fun sensitiveOnScreen(service: AccessibilityService): Boolean {
+        val windowSensitive = service.windows.any { w ->
+            w.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                w.root?.packageName?.toString()?.let { isSensitive(service, it) } == true
+        }
+        if (windowSensitive) return true
+        val activePkg = service.rootInActiveWindow?.packageName?.toString()
+        return activePkg != null && isSensitive(service, activePkg)
     }
 
-    private fun isSensitive(service: AccessibilityService, pkg: String): Boolean =
-        sensitivePackages.getOrPut(pkg) { Sensitive.isSensitive(pkg, appLabel(service, pkg)) }
+    private fun isSensitive(service: AccessibilityService, pkg: String): Boolean {
+        val label = appLabel(service, pkg)
+        ultraSensitivePackages.getOrPut(pkg) { Sensitive.isUltraSensitive(pkg, label) }
+        return sensitivePackages.getOrPut(pkg) { Sensitive.isSensitive(pkg, label) }
+    }
 
     private fun appLabel(service: AccessibilityService, pkg: String): String? = runCatching {
         val pm = service.packageManager
@@ -177,6 +191,8 @@ object ScreenReader {
             // Text inside a tappable parent is folded into that parent's label instead.
             if (actionable || (ownText.isNotEmpty() && hopsToClickable > ANCESTOR_HOPS)) {
                 val label = if (ownText.isNotEmpty()) ownText else descendantText(node)
+                val nodePkg = node.packageName?.toString().orEmpty()
+                val hideValue = sensitivePackages[nodePkg] ?: Sensitive.isSensitive(nodePkg)
                 out += UiElement(
                     index = out.size,
                     role = role(node),
@@ -190,8 +206,8 @@ object ScreenReader {
                     checked = node.isChecked,
                     focused = node.isFocused,
                     enabled = node.isEnabled,
-                    value = node.rangeInfo?.let { r -> "${num(r.current)} (${num(r.min)}-${num(r.max)})" },
-                    packageName = node.packageName?.toString().orEmpty(),
+                    value = if (hideValue) null else node.rangeInfo?.let { r -> "${num(r.current)} (${num(r.min)}-${num(r.max)})" },
+                    packageName = nodePkg,
                     screenW = screenW,
                     screenH = screenH,
                 )
@@ -203,11 +219,18 @@ object ScreenReader {
     }
 
     internal fun ownLabel(node: AccessibilityNodeInfo): String {
+        if (node.isPassword) return Sensitive.HIDDEN
         val text = listOfNotNull(node.text, node.contentDescription, node.hintText.takeIf { node.text.isNullOrEmpty() })
             .map { it.toString().replace('\n', ' ').trim() }
             .firstOrNull { it.isNotEmpty() }
             .orEmpty()
         val pkg = node.packageName?.toString() ?: return text
+        if (pkg == "com.android.systemui") return Sensitive.maskCodes(text)
+        val ultra = ultraSensitivePackages[pkg] ?: Sensitive.isUltraSensitive(pkg)
+        if (ultra) {
+            if (node.isEditable) return Sensitive.HIDDEN
+            return if (!node.isClickable && !node.isLongClickable) Sensitive.HIDDEN else Sensitive.mask(text)
+        }
         val sensitive = sensitivePackages[pkg] ?: Sensitive.isSensitive(pkg)
         if (!sensitive) return text
         // Sensitive app: keep what a thing is, hide what it holds. The executor re-checks

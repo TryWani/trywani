@@ -26,7 +26,11 @@ import java.util.Locale
  * Carries out a [FastPath.Plan] straight through Android APIs and intents: no screen reading,
  * no model. Each step takes milliseconds (plus however long the target app takes to appear).
  */
-class Instant(private val service: AccessibilityService, private val executor: Executor) {
+class Instant(
+    private val service: AccessibilityService,
+    private val executor: Executor,
+    private val confirm: ((String) -> Boolean)? = null,
+) {
 
     /**
      * Runs [plan]. With [waitUntilShown], waits until the launched screen is in front, so an
@@ -126,8 +130,12 @@ class Instant(private val service: AccessibilityService, private val executor: E
 
     private fun call(who: String): ActionResult {
         val (name, number, sure) = phoneOf(who) ?: return ActionResult.fail("no single contact matches \"$who\"")
-        // A misheard name may be the wrong person: then only dial, so the user sees who before calling.
-        val direct = sure && granted(Manifest.permission.CALL_PHONE)
+        // Only place a call directly when the contact match is sure and the user confirmed it.
+        val ask = confirm
+        val direct = sure && granted(Manifest.permission.CALL_PHONE) && ask != null
+        if (direct && !ask("Call $name ($number)?")) {
+            return ActionResult.fail("Cancelled: you didn't allow calling $name.")
+        }
         val intent = Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
         return start(intent, if (direct) "Calling $name" else "Dialing $name, tap call", false)
     }
@@ -378,7 +386,7 @@ class Instant(private val service: AccessibilityService, private val executor: E
         val apps = pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
             .map { it.activityInfo.packageName }.distinct()
         if (apps.size < 2) return
-        val pick = PREFERRED.firstOrNull { it in apps } ?: apps.first()
+        val pick = PREFERRED.firstOrNull { it in apps } ?: return
         intent.setPackage(pick)
         android.util.Log.i("Updraft", "no default app for ${intent.action} ${intent.data?.scheme ?: ""}: using $pick (of ${apps.size})")
     }

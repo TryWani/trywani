@@ -58,4 +58,15 @@ class SensitiveTest {
     @Test fun `emails are masked`() {
         assertEquals("Signed in as [email]", Sensitive.mask("Signed in as jane.doe+bank@example.co.uk"))
     }
+
+    @Test fun `ultra-sensitive apps and short secrets are masked`() {
+        assertTrue(Sensitive.isUltraSensitive("com.x8bit.bitwarden"))
+        assertTrue(Sensitive.isUltraSensitive("io.metamask"))
+        assertTrue(Sensitive.isUltraSensitive("com.example.app", "My Password Vault"))
+        assertFalse(Sensitive.isUltraSensitive("com.spotify.music", "Spotify"))
+        assertEquals("CVV [number]", Sensitive.mask("CVV 123"))
+        assertEquals("PIN: [number]", Sensitive.mask("PIN: 456"))
+        assertEquals("Your OTP is [number] for login", Sensitive.maskCodes("Your OTP is 482913 for login"))
+        assertEquals("Meeting at 1430 today", Sensitive.maskCodes("Meeting at 1430 today"))
+    }
 }

@@ -97,4 +97,33 @@ class ModelStoreTest {
         )
         assertTrue(ModelStore.MOONSHINE.files.all { it.sha256.length == 64 && it.size > 0 })
     }
+
+    @Test fun `oversized response is aborted before completing`() {
+        val body = ByteArray(100_000) { 7 }
+        val server = serve(body, ArrayList())
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/big.bin"
+            val model = ModelStore.Model("oversized", "v1", listOf(ModelStore.Remote(url, 1000L, sha(body))))
+            val e = runCatching { ModelStore.fetch(tmp.root, model) }.exceptionOrNull()
+            assertTrue(e?.message.orEmpty().contains("exceeded"))
+            assertFalse(File(tmp.root, "oversized").exists())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test fun `corrupt staged file with matching size is re-verified`() {
+        val body = "good model data".toByteArray()
+        val server = serve(body, ArrayList())
+        try {
+            val url = "http://127.0.0.1:${server.address.port}/m.bin"
+            val model = ModelStore.Model("staged", "v1", listOf(ModelStore.Remote(url, body.size.toLong(), sha(body))))
+            val staging = File(tmp.root, "staged.download").apply { mkdirs() }
+            File(staging, "m.bin").writeBytes("XXXX model data".toByteArray())
+            val dir = ModelStore.fetch(tmp.root, model)
+            assertTrue(File(dir, "m.bin").readBytes().contentEquals(body))
+        } finally {
+            server.stop(0)
+        }
+    }
 }

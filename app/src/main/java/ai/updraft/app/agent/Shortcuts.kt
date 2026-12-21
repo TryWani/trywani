@@ -2,6 +2,7 @@ package ai.updraft.app.agent
 
 import android.content.Context
 import android.util.Log
+import ai.updraft.app.SafeLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -151,7 +152,7 @@ class Shortcuts(context: Context) {
         all[template] = Shortcut(template, slots, startApp, steps, message, uses = old?.uses ?: 0)
         while (all.size > MAX) all.remove(all.keys.first())
         save()
-        Log.i(TAG, "shortcut learned: \"$template\" (${steps.size} steps, slots $slots)")
+        SafeLog.i(TAG, "shortcut learned: \"$template\" (${steps.size} steps, slots $slots)")
     }
 
     @Synchronized fun used(m: Match) {
@@ -217,7 +218,7 @@ class Shortcuts(context: Context) {
 
         fun isQuestion(goal: String) = QUESTION.containsMatchIn(norm(goal))
 
-        private val CLOSE = Regex("""^(close|skip|not now|maybe later|later|dismiss|no thanks|got it|ok|okay|×|✕|x)$""", RegexOption.IGNORE_CASE)
+        private val CLOSE = Regex("""^(close|skip|not now|maybe later|later|dismiss|no thanks|got it|×|✕|x)$""", RegexOption.IGNORE_CASE)
         private val CLOSE_ID = Regex("""^(close|dismiss|cross|skip)|_(close|dismiss|cross)(_|$)""", RegexOption.IGNORE_CASE)
 
         private val VOICE = Regex("""voice|microphone|\bmic\b|_mic|mic_""", RegexOption.IGNORE_CASE)
@@ -288,20 +289,37 @@ class Shortcuts(context: Context) {
                     Log.i(TAG, "shortcut step ${i + 1}/${steps.size} not found: ${step.verb} \"${step.label}\"")
                     return Result(false, ran)
                 } ?: continue
-                val target = if (step.hasTarget) executor.snapshot?.elements?.getOrNull(indexOf(action)) else null
-                SafetyGate.reasonToConfirm(action, target, step.risky)?.let { q ->
+                val target = resolveTarget(action, step.hasTarget)
+                val sensitiveScreen = executor.snapshot?.sensitive == true
+                SafetyGate.reasonToConfirm(action, target, step.risky, sensitiveScreen = sensitiveScreen)?.let { q ->
                     host.status("Waiting for your OK")
                     if (!host.confirm(q)) return Result(false, ran, "Cancelled: you didn't allow it.")
                 }
                 host.status("Step ${i + 1} of ${steps.size}")
                 lastAt = host.now()
                 val r = executor.run(action)
-                Log.i(TAG, "shortcut step ${i + 1}/${steps.size}: $action → ${r.message}")
+                SafeLog.i(TAG, "shortcut step ${i + 1}/${steps.size}: $action → ${r.message}")
                 if (!r.ok) return Result(false, ran)
                 ran += step
             }
             host.waitForIdle(lastAt)
             return Result(true, ran)
+        }
+
+        private fun resolveTarget(action: Action, hasTarget: Boolean): UiElement? {
+            if (hasTarget) return executor.snapshot?.elements?.getOrNull(indexOf(action))
+            val at = when {
+                action is Action.TapAt -> action.x to action.y
+                action is Action.Point -> executor.screenPoint(action)
+                action is Action.Swipe && SafetyGate.isTapLikeSwipe(action) -> {
+                    val (w, h) = executor.displaySize()
+                    (action.x1 * w / 1000) to (action.y1 * h / 1000)
+                }
+                else -> return null
+            }
+            return executor.snapshot?.elements
+                ?.filter { it.bounds.contains(at.first, at.second) }
+                ?.minByOrNull { it.bounds.width().toLong() * it.bounds.height() }
         }
 
         private fun indexOf(a: Action) = when (a) {
@@ -345,12 +363,13 @@ class Shortcuts(context: Context) {
                     if (next != null && next.hasTarget && find(snap, next, m) != null) { skipNext = true; return null }
                     val popupClose = snap.elements.firstOrNull { e ->
                         // Go by what the button says; an id alone only counts for an unlabelled "X".
-                        e.clickable && (CLOSE.matches(e.label.trim()) ||
+                        val looksClose = e.clickable && (CLOSE.matches(e.label.trim()) ||
                             (e.label.isBlank() && CLOSE_ID.containsMatchIn(e.viewId.orEmpty().substringAfter(":id/"))))
+                        looksClose && SafetyGate.reasonToConfirm(Action.Tap(e.index), e, false, sensitiveScreen = snap.sensitive) == null
                     }
                     if (popupClose != null && closed < 2) {
                         closed++
-                        Log.i(TAG, "shortcut: closing pop-up \"${popupClose.label}\"")
+                        SafeLog.i(TAG, "shortcut: closing pop-up \"${popupClose.label}\"")
                         val at = host.now()
                         executor.run(Action.Tap(popupClose.index))
                         host.waitForIdle(at)
