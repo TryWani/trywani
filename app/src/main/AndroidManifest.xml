@@ -10,12 +10,39 @@
     <!-- "Set an alarm for 7" without opening the clock app. -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- "Text Amit ...": find the contact's number. Without it the agent uses the UI instead. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- "Call mom" places the call; without it the dialer opens with the number. -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <!-- CALL_PHONE would otherwise hide the app from tablets without a phone. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
 
     <!-- Lets us find launchable apps for the "open" action. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Deep links: apps we hand messages, places and searches to directly. -->
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.google.android.apps.maps" />
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="smsto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.DIAL" />
+            <data android:scheme="tel" />
         </intent>
     </queries>
 

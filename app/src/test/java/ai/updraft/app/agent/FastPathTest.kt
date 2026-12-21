@@ -19,7 +19,7 @@ class FastPathTest {
     }
 
     @Test fun `open then more work hands the rest to the agent`() {
-        val plan = FastPath.plan("open WhatsApp and message Amit that I will be late")
+        val plan = FastPath.plan("open WhatsApp and check my messages")
         assertTrue(plan is Plan.OpenApp)
         assertTrue(!plan!!.rest.isNullOrBlank())
     }

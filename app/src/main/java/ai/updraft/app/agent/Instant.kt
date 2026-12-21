@@ -1,18 +1,26 @@
 package ai.updraft.app.agent
 
+import android.Manifest
 import android.accessibilityservice.AccessibilityService
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.AlarmClock
 import android.provider.Browser
+import android.provider.CalendarContract
+import android.provider.Settings
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import android.view.accessibility.AccessibilityWindowInfo
 import ai.updraft.app.agent.FastPath.Plan
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Carries out a [FastPath.Plan] straight through Android APIs and intents: no screen reading,
@@ -49,6 +57,18 @@ class Instant(private val service: AccessibilityService, private val executor: E
                     .putExtra(AlarmClock.EXTRA_SKIP_UI, true),
                 "Alarm set for ${clock(plan.hour, plan.minute)}", false,
             )
+            is Plan.Call -> call(plan.who)
+            is Plan.Sms -> sms(plan.who, plan.body, waitUntilShown)
+            is Plan.WhatsApp -> whatsapp(plan.who, plan.body, waitUntilShown)
+            is Plan.Email -> email(plan, waitUntilShown)
+            is Plan.Navigate -> navigate(plan.place, waitUntilShown)
+            is Plan.MapSearch -> start(
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(plan.query))),
+                "Showing ${plan.query} on the map", waitUntilShown,
+            )
+            is Plan.Spotify -> spotify(plan.query, waitUntilShown)
+            is Plan.Event -> event(plan, waitUntilShown)
+            is Plan.SettingsPage -> settings(plan.page, waitUntilShown)
             is Plan.Chain -> {
                 var last = ActionResult.ok("")
                 for ((i, step) in plan.steps.withIndex()) {
@@ -85,6 +105,117 @@ class Instant(private val service: AccessibilityService, private val executor: E
             start(web, "Searching YouTube for $query", wait)
         }
     }
+
+    // ---- people: a failed lookup returns fail, and the agent does it in the UI instead ----
+
+    /** (display name, number) for a spoken name or number; null if no single contact matches. */
+    private fun phoneOf(who: String): Triple<String, String, Boolean>? {
+        if (who.any { it.isDigit() }) return Triple(who, who, true)
+        val c = Contacts.find(service, who) ?: return null
+        return Triple(c.name, c.phone ?: return null, c.sure)
+    }
+
+    private fun granted(permission: String) = service.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun call(who: String): ActionResult {
+        val (name, number, sure) = phoneOf(who) ?: return ActionResult.fail("no single contact matches \"$who\"")
+        // A misheard name may be the wrong person: then only dial, so the user sees who before calling.
+        val direct = sure && granted(Manifest.permission.CALL_PHONE)
+        val intent = Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, Uri.fromParts("tel", number, null))
+        return start(intent, if (direct) "Calling $name" else "Dialing $name, tap call", false)
+    }
+
+    private fun sms(who: String, body: String, wait: Boolean): ActionResult {
+        val (name, number) = phoneOf(who) ?: return ActionResult.fail("no single contact matches \"$who\"")
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(number))).putExtra("sms_body", body)
+        return start(intent, "Message to $name ready", wait)
+    }
+
+    private fun whatsapp(who: String, body: String, wait: Boolean): ActionResult {
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull(::installed)
+            ?: return ActionResult.fail("WhatsApp isn't installed")
+        val (name, number) = phoneOf(who) ?: return ActionResult.fail("no single contact matches \"$who\"")
+        val digits = international(number) ?: return ActionResult.fail("can't tell the country code of $number")
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$digits?text=" + Uri.encode(body))).setPackage(pkg)
+        return start(intent, "WhatsApp message to $name ready", wait, pkg)
+    }
+
+    /** wa.me wants the full international number, digits only; local numbers get the phone's country. */
+    private fun international(number: String): String? {
+        val n = number.filter { it.isDigit() || it == '+' }
+        if (n.startsWith("+")) return n.drop(1)
+        if (n.startsWith("00")) return n.drop(2)
+        val tm = service.getSystemService(TelephonyManager::class.java)
+        val country = listOf(tm?.networkCountryIso, tm?.simCountryIso, Locale.getDefault().country)
+            .firstOrNull { !it.isNullOrBlank() }?.uppercase() ?: return null
+        return PhoneNumberUtils.formatNumberToE164(n, country)?.drop(1)
+    }
+
+    private fun email(plan: Plan.Email, wait: Boolean): ActionResult {
+        val to = if ('@' in plan.who) plan.who else Contacts.find(service, plan.who)?.email
+            ?: return ActionResult.fail("no email address for \"${plan.who}\"")
+        val query = listOfNotNull(
+            plan.subject?.let { "subject=" + Uri.encode(it) },
+            plan.body?.let { "body=" + Uri.encode(it) },
+        ).joinToString("&")
+        val uri = Uri.parse("mailto:" + Uri.encode(to, "@") + if (query.isEmpty()) "" else "?$query")
+        return start(Intent(Intent.ACTION_SENDTO, uri), "Email to $to ready", wait)
+    }
+
+    // ---- places, music, calendar, settings ----
+
+    private fun navigate(place: String, wait: Boolean): ActionResult {
+        val maps = "com.google.android.apps.maps"
+        val intent = if (installed(maps)) {
+            Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=" + Uri.encode(place))).setPackage(maps)
+        } else {
+            Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(place)))
+        }
+        return start(intent, "Directions to $place", wait, if (installed(maps)) maps else null)
+    }
+
+    private fun spotify(query: String, wait: Boolean): ActionResult {
+        val pkg = "com.spotify.music"
+        if (!installed(pkg)) return youtube(query, wait)
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query))).setPackage(pkg)
+        return start(intent, "Searching Spotify for $query", wait, pkg)
+    }
+
+    private fun event(plan: Plan.Event, wait: Boolean): ActionResult {
+        val begin = Calendar.getInstance().apply {
+            add(Calendar.DAY_OF_YEAR, FastPath.daysAhead(plan.day, get(Calendar.DAY_OF_WEEK)))
+            set(Calendar.HOUR_OF_DAY, plan.hour)
+            set(Calendar.MINUTE, plan.minute)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.Events.TITLE, plan.title)
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, begin + 60 * 60 * 1000)
+        return start(intent, "New event \"${plan.title}\" ${plan.day} at ${clock(plan.hour, plan.minute)}", wait)
+    }
+
+    /** Opens the page only. Never says the setting changed: "turn on X" is the agent's job. */
+    private fun settings(page: String, wait: Boolean): ActionResult {
+        val (action, label) = when (page) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS to "Wi-Fi"
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS to "Bluetooth"
+            "display" -> Settings.ACTION_DISPLAY_SETTINGS to "Display"
+            "battery" -> Intent.ACTION_POWER_USAGE_SUMMARY to "Battery"
+            "sound" -> Settings.ACTION_SOUND_SETTINGS to "Sound"
+            "location" -> Settings.ACTION_LOCATION_SOURCE_SETTINGS to "Location"
+            "notification" -> "android.settings.NOTIFICATION_SETTINGS" to "Notification"
+            "app" -> Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS to "App"
+            else -> return ActionResult.fail("unknown settings page $page")
+        }
+        val r = start(Intent(action), "Opened $label settings", wait)
+        // Some phones have no battery usage page; battery saver is the next best.
+        if (!r.ok && page == "battery") return start(Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS), "Opened Battery settings", wait)
+        return r
+    }
+
+    private fun installed(pkg: String) = service.packageManager.getLaunchIntentForPackage(pkg) != null
 
     private fun torch(on: Boolean): ActionResult {
         val cm = service.getSystemService(Context.CAMERA_SERVICE) as CameraManager

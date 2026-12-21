@@ -470,6 +470,7 @@ class Agent(
               look                             - get a screenshot next turn (when the list seems incomplete)
               point X Y                        - tap a spot, 0-1000 coordinates (for things not in the list)
               open <app name> | wait <ms>
+              link <uri> [in <package>]        - jump straight to a screen: smsto:<number>?body=<text>, mailto:<address>?subject=<s>&body=<b>, geo:0,0?q=<place>, https://wa.me/<intl number>?text=<text>, spotify:search:<q>, https://www.youtube.com/results?search_query=<q> (url-encode the text; messages still need Send tapped)
               done <short answer or summary>   - goal achieved (or the question is answered)
               fail <reason>                    - impossible or blocked
               ask <question>                   - you need information only the user has
