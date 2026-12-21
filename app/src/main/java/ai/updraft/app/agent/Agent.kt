@@ -101,6 +101,7 @@ class Agent(
         // parallel (names, Hindi, "was that even meant for me?"). Checked before step 1 acts.
         var hearing: FutureTask<GeminiClient.Heard?>? = null
         val listener = model as? GeminiClient
+        Log.i(TAG, "task: ${if (spoken != null) "spoken (${spoken.size} bytes)" else "typed"}, transcript \"$goal\", parallel hearing ${audio != null && goal.isNotBlank() && listener != null}")
         if (audio != null && goal.isNotBlank() && listener != null) {
             val clip = audio
             val guess = goal
