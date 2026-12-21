@@ -37,15 +37,53 @@ object Sensitive {
         "com.onepassword.android", // 1Password 8
         "com.agilebits.onepassword", // 1Password 7
         "com.lastpass.lpandroid",
+        "com.dashlane",
+        "com.keepassdroid",
+        "keepass2android.keepass2android",
+        "org.keepassxc.android",
         // Authenticators
         "com.google.android.apps.authenticator2",
         "com.azure.authenticator", // Microsoft Authenticator
         "com.authy.authy",
         "com.okta.android.auth", // Okta Verify
+        "com.bitwarden.authenticator",
+        // Crypto wallets
+        "io.metamask",
+        "com.wallet.crypto.trustapp",
+        "com.coinbase.android",
+        "app.phantom",
+        "com.ledger.live",
         // Health
         "com.sec.android.app.shealth", // Samsung Health
         "org.iggymedia.periodtracker", // Flo
         "epic.mychart.android", // MyChart
+    )
+
+    /** Apps where non-numeric text (passwords, seed phrases, OTPs) must never reach the model. */
+    val ULTRA_SENSITIVE_PACKAGES = setOf(
+        "com.x8bit.bitwarden",
+        "com.onepassword.android",
+        "com.agilebits.onepassword",
+        "com.lastpass.lpandroid",
+        "com.dashlane",
+        "com.keepassdroid",
+        "keepass2android.keepass2android",
+        "org.keepassxc.android",
+        "com.google.android.apps.authenticator2",
+        "com.azure.authenticator",
+        "com.authy.authy",
+        "com.okta.android.auth",
+        "com.bitwarden.authenticator",
+        "io.metamask",
+        "com.wallet.crypto.trustapp",
+        "com.coinbase.android",
+        "app.phantom",
+        "com.ledger.live",
+    )
+
+    private val ULTRA_SENSITIVE_WORDS = listOf(
+        "authenticator", "vault", "password", "keepass", "bitwarden",
+        "1password", "lastpass", "dashlane", "metamask", "phantom", "ledger", "trustapp",
     )
 
     /** Anywhere in the package or app name. */
@@ -65,6 +103,14 @@ object Sensitive {
         return text.split(Regex("[^a-z]+")).any(::hasPay)
     }
 
+    /** True for password managers, authenticators and crypto wallets. */
+    fun isUltraSensitive(pkg: String?, label: String? = null): Boolean {
+        if (pkg == null) return false
+        if (pkg in ULTRA_SENSITIVE_PACKAGES) return true
+        val text = "$pkg ${label.orEmpty()}".lowercase()
+        return ULTRA_SENSITIVE_WORDS.any { it in text }
+    }
+
     private val EMAIL = Regex("""[\w.+-]+@[\w-]+(\.[\w-]+)+""")
 
     /** A currency sign or code next to a number: "$1,234.56", "€ 12", "1.234,50 EUR", "₹500". */
@@ -76,15 +122,35 @@ object Sensitive {
         RegexOption.IGNORE_CASE,
     )
 
+    /** 3-digit CVV/CVC/CSC or 3-8 digit PIN/OTP/code values next to their keyword. */
+    private val SHORT_SECRET = Regex(
+        """(\b(?:cvv|cvc|csc|pin|otp|code)\b\s*[:#-]?\s*)\d{3,8}\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
     /** 4+ digits, also when split by single spaces or dashes: card and account numbers, codes. */
     private val DIGITS = Regex("""\d(?:[ -]?\d){3,}""")
 
-    /** Hides emails, amounts and long numbers; the rest of the text (button names etc.) stays. */
+    /** OTP/verification context keyword check for system notification windows. */
+    private val OTP_CONTEXT = Regex(
+        """\b(?:otp|code|verification|verify|passcode|pin|login|sign[- ]?in|2fa)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val OTP_DIGITS = Regex("""\b\d(?:[ -]?\d){3,7}\b""")
+
+    /** Hides emails, amounts, long numbers and 3-digit CVV/PIN values; the rest of the text stays. */
     fun mask(text: String): String = text
         .replace(EMAIL, "[email]")
         .replace(AMOUNT, "[amount]")
         .replace(DIGITS, "[number]")
+        // Run after DIGITS so hyphen/space-split codes like "Code 482-913" collapse as one token.
+        .replace(SHORT_SECRET, "$1[number]")
 
-    /** What an editable field shows in a sensitive app: never its contents. */
+    /** Masks 4-8 digit verification codes in notifications that mention OTP/code/login context. */
+    fun maskCodes(text: String): String =
+        if (OTP_CONTEXT.containsMatchIn(text)) text.replace(OTP_DIGITS, "[number]") else text
+
+    /** What an editable field or secret text shows in a sensitive app: never its contents. */
     const val HIDDEN = "[hidden]"
 }

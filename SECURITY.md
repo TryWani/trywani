@@ -10,7 +10,7 @@ Wani is pre-1.0. Only the latest release and the `main` branch get security fixe
 ## Reporting a vulnerability
 
 **Please don't open a public issue.** Report it privately through GitHub:
-[**Report a vulnerability**](https://github.com/Rohit-3D2Y/trywani/security/advisories/new)
+[**Report a vulnerability**](https://github.com/TryWani/trywani/security/advisories/new)
 (Security tab → *Report a vulnerability*).
 
 Please include:

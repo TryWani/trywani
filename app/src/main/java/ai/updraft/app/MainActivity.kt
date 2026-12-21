@@ -26,6 +26,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -294,7 +295,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             addView(TextView(context).apply {
-                text = "Used to plan taps on screen for bigger tasks. Your voice never leaves the phone. Get a free key at aistudio.google.com."
+                text = "Used to plan taps on screen and power voice replies. The “Hey Wani” wake word runs offline; after it triggers, audio may be sent to Gemini. Get a free key at aistudio.google.com."
                 setLineSpacing(0f, 1.2f)
             }.style(13f, 400, Brand.INK_SOFT), LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(12) })
             addView(key, LinearLayout.LayoutParams(-1, px(50)).apply { topMargin = px(12) })
@@ -403,6 +404,8 @@ class MainActivity : Activity() {
 
     private fun toggleKey(open: Boolean) {
         keyBody.visibility = if (open) View.VISIBLE else View.GONE
+        if (open) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         keyChevron.animate().rotation(if (open) 90f else 0f).setDuration(160).start()
     }
 
@@ -473,6 +476,7 @@ class MainActivity : Activity() {
         setText(value)
         setSingleLine()
         inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT
+        if (secret) importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
         background = Ui.rounded(Color.WHITE, dp(16f), Brand.INK_FAINT, px(1))
         setPadding(px(16), 0, px(16), 0)
         setHintTextColor(Brand.INK_SOFT)

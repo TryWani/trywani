@@ -7,6 +7,7 @@ import android.content.Context
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import ai.updraft.app.SafeLog
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -173,7 +174,7 @@ class SpeechToText(private val context: Context) {
             val text = textOf(JNI.moonshineTranscribeStream(handle, stream, JNI.MOONSHINE_FLAG_FORCE_UPDATE))
             closeStream()
             val now = SystemClock.elapsedRealtime()
-            Log.i(TAG, "moonshine final in ${now - requested}ms (queue ${t0 - requested}ms, decode ${now - t0}ms, $passes live passes, last ${lastPassMs}ms): \"$text\"")
+            SafeLog.i(TAG, "moonshine final in ${now - requested}ms (queue ${t0 - requested}ms, decode ${now - t0}ms, $passes live passes, last ${lastPassMs}ms): \"$text\"")
             text
         }
     }
@@ -199,7 +200,7 @@ class SpeechToText(private val context: Context) {
             // be an accent the tiny model can't spell, so that still passes.
             val peak = pcm.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
             val ok = if (heard.isBlank()) peak >= LOUD_UNCLEAR_WAKE else soundsLikeWake(heard)
-            Log.i(TAG, "wake check ${if (ok) "passed" else "REJECTED"} in ${SystemClock.elapsedRealtime() - t0}ms: \"$heard\"")
+            SafeLog.i(TAG, "wake check ${if (ok) "passed" else "REJECTED"} in ${SystemClock.elapsedRealtime() - t0}ms: \"$heard\"")
             ok
         }
     }
@@ -218,7 +219,7 @@ class SpeechToText(private val context: Context) {
             if (handle < 0) return@submit ""
             val t0 = SystemClock.elapsedRealtime()
             transcribeNow(samples).also {
-                Log.i(TAG, "moonshine clip ${samples.size * 1000 / RATE}ms → ${SystemClock.elapsedRealtime() - t0}ms: \"$it\"")
+                SafeLog.i(TAG, "moonshine clip ${samples.size * 1000 / RATE}ms → ${SystemClock.elapsedRealtime() - t0}ms: \"$it\"")
             }
         }.get(10, TimeUnit.SECONDS)
     }

@@ -34,12 +34,14 @@ import ai.updraft.app.voice.ContactNames
 import ai.updraft.app.voice.VoiceRecorder
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
+import ai.updraft.app.SafeLog
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -85,8 +87,11 @@ class UpdraftService : AccessibilityService(), AgentHost {
     @Volatile private var standby: LiveVoice? = null
     private var standbyFailures = 0
 
+    private fun isDeviceLocked(): Boolean =
+        getSystemService(KeyguardManager::class.java)?.let { it.isKeyguardLocked || it.isDeviceLocked } == true
+
     private fun liveWanted(): Prefs? = Prefs(this).takeIf {
-        it.liveVoice && it.geminiKey.isNotEmpty() && !it.micMuted && ::handsFree.isInitialized && handsFree.isRunning
+        it.liveVoice && it.geminiKey.isNotEmpty() && !it.micMuted && !isDeviceLocked() && ::handsFree.isInitialized && handsFree.isRunning
     }
 
     /** Keep one warm Live session ready (main thread). */
@@ -117,6 +122,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
     private val listening: Boolean get() = ::handsFree.isInitialized && handsFree.mode == HandsFree.Mode.COMMAND
 
     override fun onServiceConnected() {
+        SafeLog.enabled = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
         overlay = HighlightOverlay(this).also { it.attach() }
         island = VoiceIsland(this).also { it.attach() }
         panel = ControlPanel(this, isActive = { taskActive.get() || listening }) { if (SystemClock.uptimeMillis() >= ignoreOwnUiTouchesUntil) stop("panel") }.also { it.attach() }
@@ -155,6 +161,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         when {
             taskActive.get() -> stop("tap")
             listening -> { handsFree.waitForWakeWord(); bubble.setState(MicBubble.State.IDLE); island.hide() }
+            isDeviceLocked() -> island.finished("Unlock your phone first.", ok = false)
             else -> {
                 if (micMuted) setMicMuted(false, listenNow = true) else startHandsFree(listenNow = true)
             }
@@ -218,6 +225,10 @@ class UpdraftService : AccessibilityService(), AgentHost {
         fun secs() = (SystemClock.elapsedRealtime() - started) / 1000.0
         // For the activity log: how the task came in (instant/shortcut are decided below).
         val asked = if (speak || spoken != null || live != null) "voice" else "typed"
+        if (isDeviceLocked()) {
+            busy.set(false)
+            return finishTask(TaskResult(false, "Unlock your phone to use Wani.", 0), speak, secs(), goal, asked)
+        }
         // Fast path: "open YouTube", "new tab", "torch on" need no model at all.
         var fast = if (spoken == null) FastPath.plan(goal) else null
         // "Open settings and tap battery": the agent opens the Battery page directly, so
@@ -254,9 +265,13 @@ class UpdraftService : AccessibilityService(), AgentHost {
         }
         if (fast != null) {
             main.post { island.working("On it…") }
-            val done = Instant(this, executor).run(fast, waitUntilShown = fast.rest != null)
+            val done = Instant(this, executor, ::confirm).run(fast, waitUntilShown = fast.rest != null)
             prepared = done.ok
-            Log.i(TAG, "fast path $fast: ${done.message} (${SystemClock.elapsedRealtime() - started}ms)")
+            SafeLog.i(TAG, "fast path $fast: ${done.message} (${SystemClock.elapsedRealtime() - started}ms)")
+            if (!done.ok && done.message.startsWith("Cancelled:")) {
+                busy.set(false)
+                return finishTask(TaskResult(false, done.message, 1), speak, secs(), goal, "instant", listOf(done.message))
+            }
             if (done.ok && fast.rest == null) {
                 busy.set(false)
                 val msg = done.message.removePrefix("opened ").let { m ->
@@ -292,7 +307,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         goal: String, source: String, actions: List<String> = emptyList(),
     ): TaskResult {
         // Never pass model text through format(): a "%" in the answer would crash it.
-        Log.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, ${"%.1f".format(secs)}s: ${result.message}")
+        SafeLog.i(TAG, "task ${if (result.ok) "done" else "ended"} in ${result.steps} steps, ${"%.1f".format(secs)}s: ${result.message}")
         // A full disk must never break a task.
         runCatching {
             ActivityLog(this).append(ActivityLog.Entry(
@@ -403,6 +418,12 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
     private val voiceListener = object : HandsFree.Listener {
         override fun onWake() {
+            // Never wake or stream audio while the phone is locked (no speaker verification).
+            if (isDeviceLocked()) {
+                Log.i(TAG, "wake word ignored: device locked")
+                handsFree.waitForWakeWord()
+                return
+            }
             // A command is coming: get the connection to the model ready while they talk.
             Prefs(this@UpdraftService).modelClient()?.warm()
             // "Hey Wani" mid-task means "stop, listen to me".
@@ -439,7 +460,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             // A new command replaces whatever is still running, but only a real one. ("Hey Wani"
             // mid-task already stopped the task in onWake; this is follow-ups and barge-ins.)
             if (taskActive.get() && TranscriptCheck.judge(text, speechMs).verdict != TranscriptCheck.Verdict.GOOD) {
-                Log.i(TAG, "ignored unclear speech during a task: \"$text\"")
+                SafeLog.i(TAG, "ignored unclear speech during a task: \"$text\"")
                 live?.abandon(); live = null
                 handsFree.waitForWakeWord()
                 return
@@ -511,6 +532,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             onDone(TaskResult(false, message, 0))
         }
         // Never transcribe silence: speech models make up commands out of it.
+        if (isDeviceLocked()) return notHeard("Unlock your phone to use Wani.")
         if (voiced < VoiceRecorder.MIN_SPEECH_FRAMES) return notHeard("I didn't hear anything — is the mic on?")
         // Over 10 s of speech is a TV, a conversation or a monologue, not a command: say so at once
         // instead of sending it to the cloud and waiting for a confused answer.
@@ -543,7 +565,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
             Log.i(TAG, "live transcript in ${SystemClock.elapsedRealtime() - t0}ms: ${if (same) "used" else if (cloud == null) "none" else "doesn't fit, kept on-device"}")
             if (same) instantText = better
         }
-        Log.i(TAG, "voice route: ${check.verdict} (${check.reason}), ${if (instant) "instant" else if (!good) "cloud hears it" else "agent hears it"}: \"$heard\"")
+        SafeLog.i(TAG, "voice route: ${check.verdict} (${check.reason}), ${if (instant) "instant" else if (!good) "cloud hears it" else "agent hears it"}: \"$heard\"")
 
         // Conversation mode: Live already heard every word; it answers or calls our agent. Instant
         // commands stay on the phone (faster), and if Live fails we come back here without it.
@@ -576,7 +598,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
                     val cloud = try { model!!.hear(wav, heard) } catch (e: Exception) {
                         Log.w(TAG, "cloud hear failed: ${e.message}"); null
                     }
-                    Log.i(TAG, "cloud heard in ${SystemClock.elapsedRealtime() - t0}ms: \"${cloud?.text}\" (for assistant: ${cloud?.forAssistant})")
+                    SafeLog.i(TAG, "cloud heard in ${SystemClock.elapsedRealtime() - t0}ms: \"${cloud?.text}\" (for assistant: ${cloud?.forAssistant})")
                     if (cloud == null || cloud.text.isBlank() || !cloud.forAssistant) {
                         taskActive.set(false)
                         notHeard("Sorry, I didn't catch that.")
@@ -718,6 +740,7 @@ class UpdraftService : AccessibilityService(), AgentHost {
         setOwnUiHidden(true, screenshot = true)
         try {
             repeat(3) { attempt ->
+                if (ScreenReader.sensitiveOnScreen(this)) { Log.i(TAG, "screenshot refused: sensitive app on screen"); return null }
                 val done = CountDownLatch(1)
                 var bitmap: Bitmap? = null
                 var error = 0
@@ -732,6 +755,12 @@ class UpdraftService : AccessibilityService(), AgentHost {
                 })
                 done.await(3, TimeUnit.SECONDS)
                 bitmap?.let { full ->
+                    // Re-check after capture in case a sensitive app or OTP shade appeared mid-capture.
+                    if (ScreenReader.sensitiveOnScreen(this)) {
+                        full.recycle()
+                        Log.i(TAG, "screenshot discarded: sensitive app appeared during capture")
+                        return null
+                    }
                     val w = 540
                     val h = full.height * w / full.width
                     val small = Bitmap.createScaledBitmap(full, w, h, true)

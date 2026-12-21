@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
+import ai.updraft.app.SafeLog
 import org.json.JSONObject
 import org.vosk.LibVosk
 import org.vosk.LogLevel
@@ -298,7 +299,7 @@ class HandsFree(
                         val said = JSONObject(text).let { it.optString("text").ifEmpty { it.optString("partial") } }
                         if (said.isNotEmpty() && said != lastWakeHeard && said != "[unk]") {
                             lastWakeHeard = said
-                            Log.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
+                            SafeLog.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
                         }
                         // While our voice plays: only the full "Hey Wani", and only if stage 2 agrees.
                         val strictMiss = strictWake && (!isFullWakePhrase(said) || !stt.ready)
@@ -382,7 +383,7 @@ class HandsFree(
                             mode = Mode.PAUSED // the service decides what comes next
                             val text = SpeechToText.withoutWakeWord(stt.finishText())
                             val how = when { !finished -> "hit max length"; quietMs >= needQuiet -> "quiet ${quietMs}ms${if (unfinished) ", sentence unfinished" else if (vadDone) ", VAD done" else ""}"; else -> "VAD: no speech for ${vadQuietMs}ms" }
-                            Log.i(TAG, "command audio ${commandMs}ms ($how), speech ${loudFrames * FRAME_MS}ms, noise ${noise.toInt()}, heard on-device: \"$text\"")
+                            SafeLog.i(TAG, "command audio ${commandMs}ms ($how), speech ${loudFrames * FRAME_MS}ms, noise ${noise.toInt()}, heard on-device: \"$text\"")
                             val wav = VoiceRecorder.wav(command.toByteArray())
                             debugDump?.invoke(wav)
                             listener.onCommand(wav, text, loudFrames * FRAME_MS)

@@ -11,7 +11,7 @@ case "${1:-}" in
   resume) adb shell am broadcast -a ai.updraft.RESUME -p ai.updraft.app >/dev/null ;;
   allow)  adb shell am broadcast -a ai.updraft.ALLOW -p ai.updraft.app >/dev/null; exit 0 ;;
   deny)   adb shell am broadcast -a ai.updraft.DENY -p ai.updraft.app >/dev/null; exit 0 ;;
-  ask)    shift; adb shell am broadcast -a ai.updraft.ASK -p ai.updraft.app --es goal "'$*'" >/dev/null ;;
-  *) adb shell am broadcast -a ai.updraft.CMD -p ai.updraft.app --es cmd "'$*'" >/dev/null ;;
+  ask)    shift; esc=${*//\'/\'\\\'\'}; adb shell am broadcast -a ai.updraft.ASK -p ai.updraft.app --es goal "'$esc'" >/dev/null ;;
+  *) esc=${*//\'/\'\\\'\'}; adb shell am broadcast -a ai.updraft.CMD -p ai.updraft.app --es cmd "'$esc'" >/dev/null ;;
 esac
 adb shell run-as ai.updraft.app cat files/last_result.txt

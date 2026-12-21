@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import ai.updraft.app.SafeLog
 
 /**
  * Conversation mode: one Gemini Live session, opened the moment "Hey Wani" is heard.
@@ -169,7 +170,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     override fun onToolCall(id: String, goal: String) {
         if (transcriptOnly || finished) { responded = true; return }
         firstAnswer("tool call")
-        Log.i(TAG, "live: task \"$goal\"")
+        SafeLog.i(TAG, "live: task \"$goal\"")
         host.liveHeard(goal)
         host.runLiveTask(goal) { r ->
             if (!live.closed) live.toolResult(id, r.ok, r.message) else host.liveSayFallback(r.message)

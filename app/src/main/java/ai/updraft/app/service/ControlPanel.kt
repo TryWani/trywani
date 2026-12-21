@@ -10,9 +10,11 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -56,11 +58,21 @@ class ControlPanel(
             addView(row().apply {
                 addView(pill("Not now", Brand.GHOST) { reply(false) }, LinearLayout.LayoutParams(0, px(46), 1f))
                 addView(View(service), LinearLayout.LayoutParams(px(10), 1))
-                addView(pill("Allow", Brand.THERMAL) { android.util.Log.i("Updraft", "confirm: Allow tapped on screen"); reply(true) }, LinearLayout.LayoutParams(0, px(46), 1f))
+                addView(pill("Allow", Brand.THERMAL) { android.util.Log.i("Updraft", "confirm: Allow tapped on screen"); reply(true) }.apply {
+                    filterTouchesWhenObscured = true
+                    // Reject synthetic accessibility clicks so another service can't approve for the user.
+                    accessibilityDelegate = object : View.AccessibilityDelegate() {
+                        override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                            if (action == AccessibilityNodeInfo.ACTION_CLICK || action == AccessibilityNodeInfo.ACTION_LONG_CLICK) return false
+                            return super.performAccessibilityAction(host, action, args)
+                        }
+                    }
+                }, LinearLayout.LayoutParams(0, px(46), 1f))
             })
         }
         val card = LinearLayout(service).apply {
             orientation = LinearLayout.VERTICAL
+            filterTouchesWhenObscured = true
             setPadding(px(12), px(12), px(12), px(12))
             background = GradientDrawable().apply {
                 cornerRadius = px(26).toFloat(); setColor(Brand.INK_GLASS)

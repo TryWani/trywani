@@ -148,7 +148,10 @@ object ModelStore {
         val staging = File(root, "${model.name}.download").apply { mkdirs() }
         for (remote in model.files) {
             val file = File(staging, remote.fileName)
-            if (file.length() == remote.size) continue
+            if (file.length() == remote.size) {
+                if (sha256(file) == remote.sha256) continue
+                file.delete()
+            }
             val part = File(staging, remote.fileName + ".part")
             get(remote, part)
             val sha = sha256(part)
@@ -197,6 +200,9 @@ object ModelStore {
                         if (n < 0) break
                         out.write(buf, 0, n)
                         have += n
+                        if (have > remote.size) {
+                            throw IOException("${remote.fileName}: response exceeded ${remote.size} bytes")
+                        }
                         if (have >= nextLog) {
                             Log.i(TAG, "model: ${remote.fileName} ${have * 100 / remote.size}%")
                             nextLog += LOG_EVERY
