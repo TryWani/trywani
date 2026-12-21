@@ -66,7 +66,9 @@ class Executor(
     }
 
     private fun read(): ActionResult {
+        val t = android.os.SystemClock.elapsedRealtime()
         val snap = ScreenReader.capture(service)
+        android.util.Log.d("Updraft", "read: ${android.os.SystemClock.elapsedRealtime() - t}ms, ${snap.elements.size} elements (${snap.foregroundPackage})")
         snapshot = snap
         return ActionResult.ok(snap.toPrompt().trimEnd())
     }

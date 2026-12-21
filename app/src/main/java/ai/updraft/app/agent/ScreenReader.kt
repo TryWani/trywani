@@ -77,6 +77,10 @@ class ScreenSnapshot(
 object ScreenReader {
     private const val MAX_LABEL = 80
     private const val MAX_ELEMENTS = 300
+    /** A tappable ancestor this many levels up still owns a text node's words (as before: 6). */
+    private const val ANCESTOR_HOPS = 6
+    private const val NO_CLICKABLE_ANCESTOR = 99
+
     private var screenW = 1
     private var screenH = 1
     /** Package -> sensitive, decided once with its app name (needs the PackageManager). */
@@ -106,7 +110,7 @@ object ScreenReader {
                 !(w.type == AccessibilityWindowInfo.TYPE_SYSTEM &&
                     Rect().also(w::getBoundsInScreen).height() < minSystemHeight)
         }
-        val roots = contentWindows.mapNotNull { it.root }.toMutableList()
+        val roots = contentWindows.mapNotNull(::rootOf).toMutableList()
         // While an app restarts (e.g. after a theme change) its window can be missing from the
         // list for a moment; the active window is the best stand-in.
         if (roots.none { it.packageName != null && it.packageName.toString() != ownPackage && it.window?.type == AccessibilityWindowInfo.TYPE_APPLICATION }) {
@@ -121,11 +125,11 @@ object ScreenReader {
         for (root in roots) {
             val pkg = root.packageName?.toString() ?: continue
             if (pkg == ownPackage) continue
-            walk(root, elements, nodes)
+            walk(root, elements, nodes, NO_CLICKABLE_ANCESTOR)
             if (elements.size >= MAX_ELEMENTS) break
         }
         // Window list can lag during transitions; fall back to the active window.
-        if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { walk(it, elements, nodes) }
+        if (elements.isEmpty()) service.rootInActiveWindow?.takeIf { it.packageName != ownPackage }?.let { walk(it, elements, nodes, NO_CLICKABLE_ANCESTOR) }
         if (elements.size < 2) {
             android.util.Log.w("Updraft", "read: ${elements.size} elements; windows=" + windows.joinToString { w ->
                 val r = w.root
@@ -151,7 +155,16 @@ object ScreenReader {
         pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
     }.getOrNull()
 
-    private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>) {
+    // Bulk prefetch (getRoot/getChild with FLAG_PREFETCH_DESCENDANTS_HYBRID) was tried: the first
+    // read after a screen change got slower (~130 -> ~280 ms), it fetches subtrees we skip.
+    private fun rootOf(w: AccessibilityWindowInfo): AccessibilityNodeInfo? = w.root
+    private fun childOf(node: AccessibilityNodeInfo, i: Int): AccessibilityNodeInfo? = node.getChild(i)
+
+    /**
+     * [hopsToClickable]: levels up to the nearest tappable ancestor (or more than [ANCESTOR_HOPS]).
+     * Passed down instead of walking up through getParent() for every text node.
+     */
+    private fun walk(node: AccessibilityNodeInfo, out: MutableList<UiElement>, nodes: MutableList<AccessibilityNodeInfo>, hopsToClickable: Int) {
         if (out.size >= MAX_ELEMENTS) return
         val bounds = Rect().also(node::getBoundsInScreen)
         // Some apps (React Native, e.g. Swiggy) mark container nodes "not visible" while their
@@ -162,7 +175,7 @@ object ScreenReader {
             val ownText = ownLabel(node)
             // Keep things you can act on, plus plain text that gives context.
             // Text inside a tappable parent is folded into that parent's label instead.
-            if (actionable || (ownText.isNotEmpty() && !hasActionableAncestor(node))) {
+            if (actionable || (ownText.isNotEmpty() && hopsToClickable > ANCESTOR_HOPS)) {
                 val label = if (ownText.isNotEmpty()) ownText else descendantText(node)
                 out += UiElement(
                     index = out.size,
@@ -185,7 +198,8 @@ object ScreenReader {
                 nodes += node
             }
         }
-        for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, out, nodes) }
+        val childHops = if (node.isClickable || node.isLongClickable) 1 else (hopsToClickable + 1).coerceAtMost(NO_CLICKABLE_ANCESTOR)
+        for (i in 0 until node.childCount) childOf(node, i)?.let { walk(it, out, nodes, childHops) }
     }
 
     internal fun ownLabel(node: AccessibilityNodeInfo): String {
@@ -205,7 +219,7 @@ object ScreenReader {
         if (depth > 4) return ""
         val parts = ArrayList<String>()
         for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
+            val child = childOf(node, i) ?: continue
             val text = ownLabel(child).ifEmpty { descendantText(child, depth + 1) }
             if (text.isNotEmpty()) parts += text
             if (parts.size == 3) break
@@ -213,16 +227,6 @@ object ScreenReader {
         return parts.joinToString(" · ")
     }
 
-    private fun hasActionableAncestor(node: AccessibilityNodeInfo): Boolean {
-        var p = node.parent
-        var hops = 0
-        while (p != null && hops < 6) {
-            if (p.isClickable || p.isLongClickable) return true
-            p = p.parent
-            hops++
-        }
-        return false
-    }
 
     private fun num(f: Float): String = if (f == f.toLong().toFloat()) f.toLong().toString() else "%.1f".format(f)
 
