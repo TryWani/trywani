@@ -67,6 +67,10 @@ class Instant(private val service: AccessibilityService, private val executor: E
                 "Showing ${plan.query} on the map", waitUntilShown,
             )
             is Plan.Spotify -> spotify(plan.query, waitUntilShown)
+            is Plan.StoreSearch -> start(
+                Intent(Intent.ACTION_VIEW, Uri.parse("market://search?q=" + Uri.encode(plan.query) + "&c=apps")),
+                "Searching the Play Store for ${plan.query}", waitUntilShown,
+            )
             is Plan.Event -> event(plan, waitUntilShown)
             is Plan.SettingsPage -> settings(plan.page, waitUntilShown)
             is Plan.Chain -> {
@@ -268,6 +272,7 @@ class Instant(private val service: AccessibilityService, private val executor: E
         throwIfMissing: Boolean = false,
     ): ActionResult {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        avoidChooser(intent)
         try {
             service.startActivity(intent)
         } catch (e: ActivityNotFoundException) {
@@ -276,6 +281,24 @@ class Instant(private val service: AccessibilityService, private val executor: E
         }
         if (wait) waitForChange(pkg)
         return ActionResult.ok(said)
+    }
+
+    /**
+     * With no default app set (common on new phones), Android shows "Complete action using…"
+     * and the task stalls on a picker the user never asked for. Pick the app ourselves: a
+     * well-known handler if installed, else the first one. The user's own default always wins.
+     */
+    private fun avoidChooser(intent: Intent) {
+        if (intent.`package` != null || intent.component != null) return
+        val pm = service.packageManager
+        val default = pm.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+        if (default != null && default.activityInfo.packageName != "android") return // real default
+        val apps = pm.queryIntentActivities(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            .map { it.activityInfo.packageName }.distinct()
+        if (apps.size < 2) return
+        val pick = PREFERRED.firstOrNull { it in apps } ?: apps.first()
+        intent.setPackage(pick)
+        android.util.Log.i("Updraft", "no default app for ${intent.action} ${intent.data?.scheme ?: ""}: using $pick (of ${apps.size})")
     }
 
     /** Waits (up to 4s) for [pkg] - or, if unknown, any new app window - to come to the front. */
@@ -301,4 +324,12 @@ class Instant(private val service: AccessibilityService, private val executor: E
     }
 
     private fun clock(h: Int, m: Int) = "%d:%02d %s".format(if (h % 12 == 0) 12 else h % 12, m, if (h < 12) "AM" else "PM")
+
+    private companion object {
+        /** Handlers people expect for maps, the web and search, in order. */
+        val PREFERRED = listOf(
+            "com.google.android.apps.maps", "com.android.chrome", "com.google.android.googlequicksearchbox",
+            "org.mozilla.firefox", "com.sec.android.app.sbrowser", "com.microsoft.emmx", "com.brave.browser",
+        )
+    }
 }

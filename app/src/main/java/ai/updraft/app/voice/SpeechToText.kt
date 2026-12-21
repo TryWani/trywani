@@ -188,7 +188,11 @@ class SpeechToText(private val context: Context) {
             if (handle < 0) return@submit true
             val t0 = SystemClock.elapsedRealtime()
             val heard = transcribeNow(samples)
-            val ok = soundsLikeWake(heard)
+            // Nothing intelligible in 1.5 s of quiet audio isn't a wake word: it's background
+            // murmur (seen in testing: two false wakes, both heard as ""). Loud but unclear may
+            // be an accent the tiny model can't spell, so that still passes.
+            val peak = pcm.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+            val ok = if (heard.isBlank()) peak >= LOUD_UNCLEAR_WAKE else soundsLikeWake(heard)
             Log.i(TAG, "wake check ${if (ok) "passed" else "REJECTED"} in ${SystemClock.elapsedRealtime() - t0}ms: \"$heard\"")
             ok
         }
@@ -272,6 +276,9 @@ class SpeechToText(private val context: Context) {
         private val STRAY_LEAD = Regex("""^\s*[\w']{1,8}[.,!?]\s+(?=\S+\s+\S)""")
 
         /** Loose on purpose: accents vary, and the tiny model spells the name many ways. */
+        /** Peak level above which an unclear wake clip still counts (someone spoke up at the phone). */
+        private const val LOUD_UNCLEAR_WAKE = 6000
+
         private val WAKE_SOUNDS = Regex(
             """\b(up|ab|app|op|ap|uh|of|hub|but)\s*-?\s*[dt]?\s*r[aeiou]|dra|raft|graft|drift|updat|uplift|uptr|updr|upd""",
             RegexOption.IGNORE_CASE,

@@ -91,6 +91,8 @@ class Agent(
         goal = goalText
         var audio = spoken
         val history = ArrayList<String>()
+        /** Risky actions (send, pay, order) the user already allowed in this task. */
+        val confirmedRisky = HashSet<String>()
         var failuresInARow = 0
         val seen = HashMap<String, Int>()
         var lastActionAt: Long? = null
@@ -249,6 +251,12 @@ class Agent(
                 val target = targetElement(action)
                 val label = target?.label
                 SafetyGate.reasonToConfirm(action, target, risky && i == lines.lastIndex)?.let { question ->
+                    // Never do the same risky thing twice in one task. If "Send" seemed not to work,
+                    // tapping it again could send it twice (seen: 12 Send taps on one SMS).
+                    val what = (label ?: line).lowercase()
+                    if (!confirmedRisky.add(what)) {
+                        return TaskResult(false, "I already tapped “${label ?: line}” once and can't tell if it worked, so I stopped to avoid doing it twice. Please check the screen.", step)
+                    }
                     host.status("Waiting for your OK")
                     if (!host.confirm(question + whereNow())) return TaskResult(false, "Cancelled: you didn't allow “${label ?: line}”.", step)
                 }
@@ -555,6 +563,8 @@ class Agent(
 
             Reply with ONE JSON object and nothing else:
               {"thought": "<one short sentence>", "actions": ["<command>", ...], "say": "<3-6 words for the user>", "risky": false}
+            Write "say" and any done/ask/fail text in the same language as the words of the GOAL itself
+            (English goal: English; Spanish goal: Spanish). Ignore the language of the apps on screen.
             "actions" holds 1 to 4 commands run in order. Chain commands only when you can already see
             every target on SCREEN NOW (e.g. ["type 2 hello", "tap 5"]). After anything that opens a new
             screen, stop the list - you'll see the new screen next turn. done/fail/ask must be alone.

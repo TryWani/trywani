@@ -38,6 +38,8 @@ object FastPath {
         data class Navigate(val place: String, override val rest: String? = null) : Plan
         /** Shows [query] on the map ("coffee near me"). */
         data class MapSearch(val query: String, override val rest: String? = null) : Plan
+        /** Play Store search results for an app. */
+        data class StoreSearch(val query: String, override val rest: String? = null) : Plan
         data class Spotify(val query: String, override val rest: String?) : Plan
         /** Opens the new-event editor; [day] is "today", "tomorrow" or a weekday. */
         data class Event(val title: String, val day: String, val hour: Int, val minute: Int, override val rest: String? = SAVE_EVENT) : Plan
@@ -65,6 +67,9 @@ object FastPath {
     private val YT_SEARCH = Regex("""^(?:search\s+(?:on\s+)?youtube\s+for\s+|youtube\s+(?:search|par|pe|me)\s+)(.+)$""")
     private val YT_PLAY = Regex("""^(?:play|search(?:\s+for)?)\s+(.+?)\s+(?:on|in)\s+youtube$""")
     private val YT_PLAY_HI = Regex("""^youtube\s+(?:pe|par|me)\s+(.+?)\s+(?:chalao|lagao|bajao|dikhao|search karo)$""")
+    private val STORE_SEARCH = Regex("""^(?:search|look)\s+(?:the\s+)?(?:play\s*store|google\s+play|app\s+store)\s+for\s+(.+)$""")
+    /** "search amazon for shoes": a search inside some app, not the web. The agent does those. */
+    private val IN_APP_SEARCH = Regex("""^search\s+(?:the\s+|on\s+|in\s+)?(?!the\s+web\b|web\b|internet\b|google\b|online\b)[\w.'-]+(?:\s+[\w.'-]+)?(?:\s+app)?\s+for\s+.+$""")
     private val WEB_SEARCH = Regex("""^(?:google|search(?:\s+the\s+web)?\s+for|search|look up)\s+(.+)$""")
     private val TORCH = Regex("""^(?:turn|switch)\s+(on|off)\s+(?:the\s+)?(?:flash\s*light|torch)$|^(?:the\s+)?(?:flash\s*light|torch)\s+(on|off|jalao|band karo|bujhao)$""")
     private val VOLUME = Regex("""^(?:turn\s+(?:the\s+)?volume\s+(up|down)|volume\s+(up|down|max|full)|(mute)(?:\s+the\s+(?:phone|volume|sound))?|(?:make it\s+)?(louder|quieter|softer)|max(?:imum)?\s+volume)$""")
@@ -280,6 +285,8 @@ object FastPath {
             // "open the settings for wifi" is not an app name; keep it to a couple of words.
             if (open.split(' ').size <= 3) return Plan.OpenApp(open.trim(), rest)
         }
+        STORE_SEARCH.matchEntire(head)?.let { return Plan.StoreSearch(it.groupValues[1].trim(), rest) }
+        if (IN_APP_SEARCH.matches(head)) return null
         WEB_SEARCH.matchEntire(head)?.let { m ->
             if (URL.matches(m.groupValues[1])) return Plan.NewTab(asUrl(m.groupValues[1]), rest)
             return Plan.WebSearch(m.groupValues[1].trim(), rest)

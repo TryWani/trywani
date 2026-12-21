@@ -416,7 +416,14 @@ class UpdraftService : AccessibilityService(), AgentHost {
 
         override fun onCommand(wav: ByteArray, text: String, speechMs: Int) {
             main.post { bubble.setState(MicBubble.State.WORKING); if (text.isNotBlank()) island.heard(text) }
-            // A new command replaces whatever is still running.
+            // A new command replaces whatever is still running, but only a real one. ("Hey Updraft"
+            // mid-task already stopped the task in onWake; this is follow-ups and barge-ins.)
+            if (taskActive.get() && TranscriptCheck.judge(text, speechMs).verdict != TranscriptCheck.Verdict.GOOD) {
+                Log.i(TAG, "ignored unclear speech during a task: \"$text\"")
+                live?.abandon(); live = null
+                handsFree.waitForWakeWord()
+                return
+            }
             if (taskActive.get()) {
                 stop("new command")
                 val until = SystemClock.uptimeMillis() + 4000

@@ -23,6 +23,8 @@ object TranscriptCheck {
     fun judge(text: String, speechMs: Int): Result {
         val words = text.lowercase().split(Regex("""[^\p{L}\p{N}']+""")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return Result(Verdict.EMPTY, "no words")
+        // Only numbers ("1222 1222 1222"): noise, or a number said with nothing to do with it.
+        if (words.all { w -> w.all { it.isDigit() } }) return Result(Verdict.DOUBTFUL, "numbers only")
         // Commands are short. Long text is someone else talking, or a hallucination.
         if (words.size > MAX_WORDS) return Result(Verdict.DOUBTFUL, "${words.size} words")
         // A repeated 3-word phrase is the classic speech-model loop.

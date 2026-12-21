@@ -70,6 +70,7 @@ run_task() {
   secs=$(sed -nE 's/^[0-9]+ steps, ([0-9.]+)s.*/\1/p' <<<"$line")
   MSG=$(sed -E 's/^[0-9]+ steps, [0-9.]+s: //' <<<"$line")
   local verdict=FAIL
+  sleep 1.5 # instant tasks finish before their app is on screen; check what the user would see
   # pipefail off for checks: "grep -q" closes the pipe early and would count as a failure.
   if [[ "$name" == draft_* ]]; then
     [ "$DRAFT_OK" = 1 ] && verdict=pass

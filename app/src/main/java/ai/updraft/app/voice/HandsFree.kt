@@ -266,6 +266,16 @@ class HandsFree(
                         duplex = BargeIn.step(duplex, peak, noise)
                         duplexLoudest = maxOf(duplexLoudest, peak)
                         if (duplex.stop) bargeIn("local VAD", peak)
+                        else if (serverBarge && duplex.loudMs == 0) {
+                            // The server heard "speech" our mic didn't (background, TV, our echo).
+                            // End the reply quietly instead of recording noise as a new command:
+                            // that once cancelled a running task with "1222 1222 1222".
+                            Log.i(TAG, "server interrupted, but no speech here (peak $peak, echo ${duplex.echo.toInt()}): ending the reply")
+                            serverBarge = false
+                            mode = Mode.WAKE
+                            wake.reset()
+                            listener.onNoCommand()
+                        }
                         else if (serverBarge) bargeIn("server interrupted", peak)
                         else if (duplex.sending) {
                             // Maybe the user: let Live hear it too, from a little before it got loud.

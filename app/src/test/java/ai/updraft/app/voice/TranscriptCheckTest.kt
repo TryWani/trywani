@@ -38,4 +38,9 @@ class TranscriptCheckTest {
         assertEquals(Verdict.EMPTY, verdict("Yes.", 300))
         assertEquals(Verdict.EMPTY, verdict("", 0))
     }
+
+    @Test fun `numbers alone are doubted`() {
+        // Real: background noise during a task came out as this and cancelled the task.
+        assertEquals(Verdict.DOUBTFUL, verdict("1222 1222 1222 122", 850))
+    }
 }
