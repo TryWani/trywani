@@ -347,12 +347,14 @@ class MainActivity : Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         // Mic just allowed: turn on "Hey Wani" right away.
         UpdraftService.instance?.startHandsFree(listenNow = false)
+        UpdraftService.instance?.refreshSpeechHints()
         refresh()
     }
 
     private val serviceOn get() = UpdraftService.instance != null
     private val micOn get() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     private val keyOn get() = prefs.geminiKey.isNotBlank()
+    private val contactsOn get() = checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
     private fun refresh() {
         val steps = listOf(
@@ -363,6 +365,9 @@ class MainActivity : Activity() {
                 requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
             },
             Step("Add an AI key", "Free from Google AI Studio", keyOn, "Add") { toggleKey(true) },
+            Step("Learn your contacts' names", "So “call Amit Rai” comes out right. Names stay on your phone.", contactsOn, "Allow") {
+                requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 2)
+            },
         )
         val done = steps.count { it.done }
         setupCard.visibility = if (done == steps.size) View.GONE else View.VISIBLE

@@ -124,7 +124,7 @@ class Shortcuts(context: Context) {
         return all.values
             .sortedByDescending { it.uses }
             .firstNotNullOfOrNull { sc ->
-                if (sc.slots.isEmpty()) return@firstNotNullOfOrNull null
+                if (sc.slots.isEmpty() || !specific(sc.template)) return@firstNotNullOfOrNull null
                 templateRegex(sc.template).matchEntire(g)?.let { m -> Match(sc, m.groupValues.drop(1).map { it.trim() }) }
             }
     }
@@ -143,6 +143,9 @@ class Shortcuts(context: Context) {
             template = template.substring(0, start) + "{${slots.size}}" + template.substring(start + tn.length)
             slots += t
         }
+        // "{0}" alone (the whole request was what got typed, e.g. just a name) would match every
+        // future request and replay these steps for all of them.
+        if (!specific(template)) { Log.i(TAG, "not learned: \"$template\" is too vague"); return }
         val old = all[template]
         all.remove(template) // re-insert at the end: most recently learned last
         all[template] = Shortcut(template, slots, startApp, steps, message, uses = old?.uses ?: 0)
@@ -243,6 +246,10 @@ class Shortcuts(context: Context) {
 
         /** Same label apart from numbers: prices, ratings, times and counts change. */
         fun shape(label: String) = label.lowercase().replace(Regex("""\d+([.,]\d+)*"""), "#")
+
+        /** A template needs at least two fixed words, or it matches almost anything. */
+        private fun specific(template: String) =
+            template.replace(Regex("""\{\d+\}"""), " ").split(' ').count { it.isNotBlank() } >= 2
 
         private fun templateRegex(t: String): Regex {
             val parts = t.split(Regex("""\{\d+\}"""))

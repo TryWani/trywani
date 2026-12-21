@@ -56,12 +56,18 @@ class SpeechToText(private val context: Context) {
             val started = SystemClock.elapsedRealtime()
             val dir = unpackModel()
             JNI.ensureLibraryLoaded()
-            val options = arrayOf<Any>(
+            val list = mutableListOf<Any>(
                 // We decide when to run passes ourselves (see feed); don't let the engine hold them back.
                 TranscriberOption("transcription_interval", "0.1"),
                 // We keep our own copy of the audio; don't copy it back out of the engine.
                 TranscriberOption("return_audio_data", "false"),
             )
+            // How hard app and contact names pull the transcript. Measured on 8 commands with ~100
+            // names: 4 fixes some names and leaves everything else intact; 5+ starts turning
+            // ordinary words into app names ("Clock Clock Clock"). Names the hints miss are
+            // still caught by the model hearing the audio (see Agent).
+            list += TranscriberOption("keyterm_boost", KEYTERM_BOOST)
+            val options = list.toTypedArray()
             handle = JNI.moonshineLoadTranscriberFromFiles(dir.absolutePath, JNI.MOONSHINE_MODEL_ARCH_TINY_STREAMING, options)
             check(handle >= 0) { "Moonshine failed to load (${JNI.moonshineErrorToString(handle)})" }
             val loadedMs = SystemClock.elapsedRealtime() - started
@@ -231,7 +237,8 @@ class SpeechToText(private val context: Context) {
         const val RATE = 16_000
         /** Live passes every 200 ms of speech: the transcript keeps up, the final decode stays tiny. */
         private const val UPDATE_SAMPLES = RATE / 5
-        private const val MAX_KEYTERMS = 60
+        private const val MAX_KEYTERMS = 200
+        private const val KEYTERM_BOOST = "4"
         private const val ASSET_DIR = "moonshine-en"
         private const val MODEL_VERSION = "tiny-streaming-en/quantized_26_11_02"
 
@@ -242,5 +249,41 @@ class SpeechToText(private val context: Context) {
 
         /** The wake word is often still being said when the command starts recording. */
         fun withoutWakeWord(text: String): String = text.replace(WAKE_PREFIX, "").replace(STRAY_LEAD, "").trim()
+
+        /** Longest command clip worth acting on; past this it's a TV, a conversation, or noise. */
+        const val MAX_CLIP_MS = 10_000
+
+        /**
+         * Why this transcript is noise and not a command, or null if it looks real. Speech models
+         * fed noise or long chatter loop ("the the the", "I'm going to I'm going to…") or produce
+         * more words than anyone can say in the time. Catching that here answers in milliseconds
+         * instead of sending it to the cloud model and waiting ~10 s for a confused reply.
+         */
+        fun nonsense(text: String, clipMs: Int): String? {
+            if (clipMs > MAX_CLIP_MS) return "over ${MAX_CLIP_MS / 1000}s of audio"
+            val words = text.lowercase().split(Regex("""[^\p{L}\p{N}']+""")).filter { it.isNotEmpty() }
+            if (words.size > MAX_WORDS) return "too long (${words.size} words)"
+            // The clip includes the wake-word tail and the silence that ended it.
+            val speechSec = ((clipMs - 1100).coerceAtLeast(1000)) / 1000.0
+            if (words.size >= 8 && words.size / speechSec > MAX_WORDS_PER_SEC) return "too many words for the audio (${words.size} in ${"%.1f".format(speechSec)}s)"
+            // The same word three times in a row ("no no no" is not a command either).
+            for (i in 2 until words.size) if (words[i] == words[i - 1] && words[i] == words[i - 2]) return "repeats \"${words[i]}\""
+            // A phrase of 2-5 words said three or more times.
+            for (n in 2..5) {
+                if (words.size < n * 3) break
+                val counts = HashMap<String, Int>()
+                for (i in 0..words.size - n) {
+                    val key = words.subList(i, i + n).joinToString(" ")
+                    if (counts.merge(key, 1, Int::plus)!! >= 3) return "repeats \"$key\""
+                }
+            }
+            // Mostly the same few words over and over.
+            if (words.size >= 12 && words.toSet().size * 3 < words.size) return "repetitive"
+            return null
+        }
+
+        private const val MAX_WORDS = 45
+        /** Fast talkers manage ~4 words a second; more than that is the model making things up. */
+        private const val MAX_WORDS_PER_SEC = 6.0
     }
 }

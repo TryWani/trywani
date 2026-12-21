@@ -18,9 +18,9 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Floating panel shown while a task runs: a status line, a Stop button, and the
- * Allow / Deny card for risky steps. Touchable, so it sits at the top edge to stay out of
- * the way of bottom navigation. All methods must be called on the main thread.
+ * The Allow / Not now card for risky steps ("Tap Send? — in: Amit Rai"). Progress and results
+ * live in the [CameraPill]; this card only appears when Wani needs a real tap from the user.
+ * [show] remains for one-off notes. All methods must be called on the main thread.
  */
 class ControlPanel(
     private val service: AccessibilityService,
@@ -80,7 +80,7 @@ class ControlPanel(
         ).apply {
             gravity = Gravity.TOP
             horizontalMargin = 0f
-            y = px(36)
+            y = px(124) // below the camera pill, which keeps showing progress
         }
         // Room for the card's shadow; capped width so it stays a card on tablets and in landscape.
         val maxWidth = px(560)
@@ -136,6 +136,9 @@ class ControlPanel(
     fun ask(text: String, onAnswer: (Boolean) -> Unit) {
         answer?.invoke(false)
         answer = onAnswer
+        status.text = "Okay to do this?"
+        wave.visibility = View.GONE
+        stop.visibility = View.GONE
         question.text = text
         confirmRow.visibility = View.VISIBLE
         root?.visibility = View.VISIBLE
@@ -145,7 +148,7 @@ class ControlPanel(
     fun reply(allowed: Boolean) {
         val cb = answer ?: return
         answer = null
-        confirmRow.visibility = View.GONE
+        hide()
         cb(allowed)
     }
 

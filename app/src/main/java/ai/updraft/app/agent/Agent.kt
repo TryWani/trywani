@@ -3,6 +3,10 @@ package ai.updraft.app.agent
 import android.util.Log
 import ai.updraft.app.llm.ModelClient
 import ai.updraft.app.llm.ModelException
+import ai.updraft.app.llm.Transcriber
+import ai.updraft.app.voice.SpeechToText
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 /** What the agent needs from the service around it. */
@@ -40,8 +44,12 @@ class Agent(
     private val trace: ((String) -> Unit)? = null,
 ) {
     /**
-     * [spoken]: the goal as recorded speech. Then the first model call hears it and plans in
-     * the same round trip (no separate transcription), and [goal] is only a rough local guess.
+     * [spoken]: the goal as recorded speech; [goalText] is then the on-device transcript.
+     *  - With a transcript, step 1 is planned from it at once while the model transcribes the
+     *    audio in parallel. If the two agree (most English commands) nothing was lost; if not
+     *    (names, Hindi, Hinglish) step 1 is planned again from what the model heard. Sending the
+     *    audio inside the planning call instead would slow every voice task by ~1.5-3.5 s.
+     *  - Without one, the first model call hears the audio and plans in the same round trip.
      */
     fun run(goalText: String, spoken: ByteArray? = null): TaskResult {
         val started = System.currentTimeMillis()
@@ -58,6 +66,10 @@ class Agent(
 
     private val spent = LinkedHashMap<String, Long>()
 
+    /** The goal as finally understood: the typed text, or what the model heard in the audio. */
+    var understood: String = ""
+        private set
+
     /** Every action that worked and visibly did something, in order: the shortcut to learn. */
     val recorded = ArrayList<Shortcuts.Step>()
 
@@ -68,7 +80,16 @@ class Agent(
 
     private fun runLoop(goalText: String, spoken: ByteArray?): TaskResult {
         var goal = goalText
+        understood = goalText
         var audio = spoken
+        var hearing: FutureTask<String>? = null
+        val transcriber = model as? Transcriber
+        if (audio != null && goal.isNotBlank() && transcriber != null) {
+            val clip = audio
+            hearing = FutureTask<String> { runCatching { transcriber.transcribe(clip) }.getOrElse { Log.w(TAG, "hear: ${it.message}"); "" } }
+            Thread(hearing, "updraft-hear").start()
+            audio = null
+        }
         val history = ArrayList<String>()
         var failuresInARow = 0
         val seen = HashMap<String, Int>()
@@ -91,10 +112,26 @@ class Agent(
 
             host.status("Thinking… (step $step)")
             val started = System.currentTimeMillis()
-            val reply = try {
+            var reply = try {
                 timed("model") { callModel(goal, history, before, image, audio) }
             } catch (e: ModelException) {
                 return TaskResult(false, e.message ?: "Model error", step - 1)
+            }
+            hearing?.let { task ->
+                hearing = null
+                val heard = SpeechToText.withoutWakeWord(timed("hear") { runCatching { task.get(12, TimeUnit.SECONDS) }.getOrDefault("") }).trim()
+                val same = heard.isEmpty() || sameWords(heard, goal)
+                Log.i(TAG, "model heard \"$heard\", on-device \"$goal\": ${if (same) "same, keep the plan" else "different, plan again"}")
+                if (!same) {
+                    goal = heard
+                    understood = heard
+                    host.heard(heard)
+                    reply = try {
+                        timed("model") { callModel(goal, history, before, image, null) }
+                    } catch (e: ModelException) {
+                        return TaskResult(false, e.message ?: "Model error", step - 1)
+                    }
+                }
             }
             Log.i(TAG, "step $step (${System.currentTimeMillis() - started}ms): $reply")
             if (executor.stopped.get()) return TaskResult(false, "Stopped.", step - 1)
@@ -106,6 +143,7 @@ class Agent(
                 Log.i(TAG, "heard (in step 1): \"$heard\"")
                 if (heard.isEmpty()) return TaskResult(false, "I didn't catch that.", 0)
                 goal = heard
+                understood = heard
                 host.heard(heard)
             }
             val lines = actionLines(json)
@@ -209,6 +247,23 @@ class Agent(
      * If it still equals [before], keeps looking a little longer: taps often take a moment to show
      * their effect, and reading too early makes the model tap again (toggling switches twice).
      */
+    /** Two transcripts of the same command: equal apart from case, punctuation and small slips. */
+    private fun sameWords(a: String, b: String): Boolean {
+        fun norm(s: String) = s.lowercase().replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        val x = norm(a); val y = norm(b)
+        if (x == y) return true
+        if (x.isEmpty() || y.isEmpty()) return false
+        // Character edit distance, as a share of the longer text.
+        val prev = IntArray(y.length + 1) { it }
+        val cur = IntArray(y.length + 1)
+        for (i in 1..x.length) {
+            cur[0] = i
+            for (j in 1..y.length) cur[j] = minOf(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            System.arraycopy(cur, 0, prev, 0, cur.size)
+        }
+        return prev[y.length] <= maxOf(x.length, y.length) * 0.12
+    }
+
     /** At most 2 lines (or 5%) differ, and the line count is the same. */
     private fun nearlySame(a: String, b: String): Boolean {
         val x = a.lines(); val y = b.lines()
@@ -228,14 +283,14 @@ class Agent(
         // The screen went quiet and visibly changed: one read is enough (reads cost 0.2-1.5s).
         val first = executor.snapshot
         // Apps that are still loading look "quiet" too, so a lone read must show real content.
-        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 8 &&
+        val firstFull = first != null && first.foregroundPackage != null && first.elements.size >= 4 &&
             first.elements.none { it.label.contains("loading", ignoreCase = true) }
         if (quiet && firstFull && prev != before) {
             Log.i(TAG, "settle: idle ${t1 - t0}ms, reads ${host.now() - t1}ms x1 (quiet)")
             return prev
         }
         while (host.now() - start < 2000 && !executor.stopped.get()) {
-            Thread.sleep(120)
+            Thread.sleep(70)
             val cur = executor.run(Action.Read).message
             reads++
             val snap = executor.snapshot

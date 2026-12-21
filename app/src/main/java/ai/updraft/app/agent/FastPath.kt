@@ -34,6 +34,8 @@ object FastPath {
     enum class VolumeChange { UP, DOWN, MUTE, MAX }
 
     private val POLITE = Regex("""^(ok(ay)?\s+|hey\s+)?((?:wa+h?\s*-?\s*n(?:ee|i|ie|y)|wan+(?:ee|i|ie|y)|va+ni)[,.!]?\s*)?(please\s+|can you\s+|could you\s+)?""")
+    /** "…please", "…for me", "…thanks" at the end: polite, not part of what to open. */
+    private val POLITE_END = Regex("""[,\s]+(?:please|for me|thanks|thank you|now|right now)$""")
     private val OPEN_EN = Regex("""^(open|launch|start|go to)\s+(?:the\s+)?(?:app\s+)?(.+?)(?:\s+app)?$""")
     // Hindi / Hinglish: "youtube kholo", "youtube open karo", "youtube chalao"
     private val OPEN_HI = Regex("""^(.+?)\s+(?:app\s+)?(kholo|khol do|open karo|open kar do|chalao|chala do|खोलो|खोल दो)$""")
@@ -64,6 +66,8 @@ object FastPath {
         val text = command.trim().lowercase()
             .trimEnd('.', '!', '?', '।')
             .replace(POLITE, "")
+            .trim()
+            .replace(POLITE_END, "")
             .trim()
         if (text.isEmpty()) return null
         val parts = text.split(THEN, limit = 2)

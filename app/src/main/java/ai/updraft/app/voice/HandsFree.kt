@@ -166,7 +166,7 @@ class HandsFree(
                             lastWakeHeard = said
                             Log.i(TAG, "wake listener heard: \"$said\" (peak $peak, noise ${noise.toInt()})")
                         }
-                        if (WAKE_WORDS.any { said.contains(it) }) {
+                        if (WAKE_PHRASES.any { said.contains(it) }) {
                             Log.i(TAG, "wake word: \"$said\"")
                             wake.reset()
                             beginCommand()
@@ -186,8 +186,8 @@ class HandsFree(
                         listener.onLevel((peak / 12000f).coerceIn(0f, 1f))
                         stt.feed(frame, n)
 
-                        // The first moments are the tail of "…draft" (the wake word fires while it is
-                        // still being said) and our own "ding": recorded, but not counted as the command.
+                        // The first moments are the tail of "…Wani" (the wake word fires while it is
+                        // still being said) and our own chime: recorded, but not counted as the command.
                         val loud = commandMs > WAKE_TAIL_MS && peak >= maxOf(VoiceRecorder.SPEECH_LEVEL.toFloat(), noise * 3)
                         if (loud) { loudFrames++; quietMs = 0 } else quietMs += FRAME_MS
                         if (loudFrames >= 3) heardSpeech = true
@@ -255,13 +255,18 @@ class HandsFree(
         private const val END_OF_SPEECH_MS = 700
         private const val FIRST_TURN_TIMEOUT_MS = 5_000
         private const val FOLLOW_UP_TIMEOUT_MS = 6_000
-        private const val MAX_COMMAND_MS = 15_000
+        /** Just past [SpeechToText.MAX_CLIP_MS]: still talking at this point means it isn't a command. */
+        private const val MAX_COMMAND_MS = SpeechToText.MAX_CLIP_MS + 500
         private const val WAKE_TAIL_MS = 600
         private const val ASSET_DIR = "vosk-en"
         private const val MODEL_VERSION = "small-en-us-0.15"
-        /** "Wani" isn't in the small model's vocabulary; it reliably comes out as "wah knee" (or a near spelling). */
-        private val WAKE_WORDS = listOf("wah knee", "wan knee", "won knee")
+        /**
+         * "Wani" isn't in the small model's vocabulary; it reliably comes out as "wah knee" (or a
+         * near spelling). Only the full phrase with "hey" wakes it: a bare "Wani" said in
+         * conversation (or a TV) doesn't.
+         */
+        private val WAKE_PHRASES = listOf("hey wah knee", "hey wan knee", "hey won knee")
         /** A tiny grammar keeps false wakes down: anything else is "[unk]". */
-        private const val WAKE_GRAMMAR = """["hey wah knee", "hey wan knee", "hey won knee", "wah knee", "[unk]"]"""
+        private val WAKE_GRAMMAR = (WAKE_PHRASES + "[unk]").joinToString(", ", "[", "]") { "\"$it\"" }
     }
 }
