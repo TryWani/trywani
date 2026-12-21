@@ -129,7 +129,16 @@ class HandsFree(
     fun listenForFollowUp(timeoutMs: Int = FOLLOW_UP_TIMEOUT_MS) { commandTimeoutMs = timeoutMs; pendingMode = Mode.COMMAND }
 
     /** [whileSpeaking]: our text-to-speech is talking, so its own words must not wake us. */
-    fun waitForWakeWord(whileSpeaking: Boolean = false) { pendingStrict = whileSpeaking; pendingMode = Mode.WAKE }
+    fun waitForWakeWord(whileSpeaking: Boolean = false) { pendingStrict = whileSpeaking; pendingMode = Mode.WAKE; refreshKeyterms() }
+
+    /**
+     * Speech hints (app and contact names) for the next command. Loading them into Moonshine
+     * takes ~0.8 s when they changed, so it happens here, between commands, and never between
+     * "Hey Wani" and the user's first word.
+     */
+    fun refreshKeyterms() {
+        Thread({ runCatching { stt.setKeyterms(listOf("Wani") + keyterms()) } }, "updraft-keyterms").apply { isDaemon = true }.start()
+    }
     fun pause() { pendingMode = Mode.PAUSED }
 
     /** A conversation reply starts playing: keep listening, so the user can interrupt it. */
@@ -144,6 +153,7 @@ class HandsFree(
     private fun loop() {
         LibVosk.setLogLevel(LogLevel.WARNINGS)
         val model = Model((unpackModel() ?: return).absolutePath)
+        refreshKeyterms()
         val wake = Recognizer(model, RATE.toFloat(), WAKE_GRAMMAR)
         var lastWakeHeard = ""
         // Live words so far: the end-of-speech check looks at how the sentence ends.
@@ -152,7 +162,6 @@ class HandsFree(
         // the moment the speaker stops.
         fun beginCommand() {
             partialText = ""
-            stt.setKeyterms(listOf("Wani") + keyterms())
             stt.begin { partial ->
                 val clean = SpeechToText.withoutWakeWord(partial)
                 partialText = clean

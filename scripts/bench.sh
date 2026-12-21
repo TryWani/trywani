@@ -19,7 +19,7 @@ TASKS=(
   "dark_on|sh_ cmd power set-mode 0; sh_ cmd uimode night no >/dev/null|turn on dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: yes' ]"
   "dark_off|sh_ cmd power set-mode 0; sh_ cmd uimode night yes >/dev/null|turn off dark mode|[ \"\$(sh_ cmd uimode night)\" = 'Night mode: no' ]"
   "battery_saver|sh_ cmd power set-mode 0|turn on battery saver|sh_ dumpsys power | grep -q 'mSettingBatterySaverEnabled=true'"
-  "brightness_max|sh_ settings put system screen_brightness_mode 0; sh_ settings put system screen_brightness 60|set the screen brightness to maximum|[ \"\$(sh_ settings get system screen_brightness)\" -ge 250 ]"
+  "brightness_max|sh_ settings put system screen_brightness_mode 0; sh_ settings put system screen_brightness 60|set the screen brightness to maximum|[ \"\$(sh_ settings get system screen_brightness)\" -ge 215 ]" # 215, not 255: phones with a sunlight boost (HBM) top out lower on the slider (Moto: 219)
   "dim_screen|sh_ settings put system screen_brightness_mode 0; sh_ settings put system screen_brightness 200|make the screen dimmer|[ \"\$(sh_ settings get system screen_brightness)\" -lt 200 ]"
   "wifi_off|sh_ svc wifi enable|turn off wifi|sh_ dumpsys wifi | grep -q 'Wi-Fi is disabled'"
   "wifi_on|sh_ svc wifi disable|turn on wifi|sh_ dumpsys wifi | grep -q 'Wi-Fi is enabled'"

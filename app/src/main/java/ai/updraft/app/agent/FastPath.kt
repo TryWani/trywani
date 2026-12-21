@@ -10,6 +10,14 @@ package ai.updraft.app.agent
  * starts from the right screen.
  */
 object FastPath {
+    /** Plans that carry the user's own words (a query, a name, a message): worth the cloud's ear. */
+    fun carriesWords(p: Plan): Boolean = when (p) {
+        is Plan.YouTubeSearch, is Plan.WebSearch, is Plan.Call, is Plan.Sms, is Plan.WhatsApp, is Plan.Email,
+        is Plan.Navigate, is Plan.MapSearch, is Plan.StoreSearch, is Plan.Spotify, is Plan.Event -> true
+        is Plan.Chain -> p.steps.any(::carriesWords)
+        else -> false
+    }
+
 
     sealed interface Plan {
         /** Non-null when the agent should carry on with the full goal afterwards. */

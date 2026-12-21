@@ -86,12 +86,38 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
      */
     fun endOfSpeech(onFail: () -> Unit) {
         answered = false
+        synchronized(heardText) { heardText.setLength(0) }
         saying.setLength(0)
         fallback = onFail
         speechEndAt = SystemClock.elapsedRealtime()
         live.endAudio()
         // Still connecting: the clock for an answer starts once the session is up.
         if (live.ready) main.postDelayed(watchdog, NO_ANSWER_MS) else waitingForReady = true
+    }
+
+    private val heardText = StringBuilder()
+    @Volatile private var lastHeardAt = 0L
+    /** Only Live's transcript is wanted (an instant command runs on the phone): don't act or speak. */
+    @Volatile private var transcriptOnly = false
+    @Volatile private var responded = false
+
+    /**
+     * Ends the turn and returns what Live heard, without letting it act or answer. Live's ear is
+     * better than the on-device model for names and search words, and its transcript is usually
+     * complete ~100-300 ms after the user stops. Null if it isn't there within [timeoutMs].
+     */
+    fun transcript(timeoutMs: Long): String? {
+        if (!ready) return null
+        transcriptOnly = true
+        live.endAudio()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline && usable) {
+            val have = synchronized(heardText) { heardText.isNotBlank() }
+            // Done: it already answered (so the transcript is complete), or no new words for a moment.
+            if (have && (responded || SystemClock.elapsedRealtime() - lastHeardAt > 180)) break
+            Thread.sleep(20)
+        }
+        return synchronized(heardText) { heardText.toString().trim() }.ifEmpty { null }
     }
 
     /** The user talked over the reply and we heard it first: silence now, drop the rest of it. */
@@ -141,6 +167,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     }
 
     override fun onToolCall(id: String, goal: String) {
+        if (transcriptOnly || finished) { responded = true; return }
         firstAnswer("tool call")
         Log.i(TAG, "live: task \"$goal\"")
         host.liveHeard(goal)
@@ -150,6 +177,7 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
     }
 
     override fun onAudio(pcm24k: ByteArray) {
+        if (transcriptOnly) { responded = true; return }
         if (finished) return
         if (dropStale) { staleChunks++; return }
         // New audio after a cut: the next reply has started.
@@ -178,7 +206,11 @@ class LiveVoice(apiKey: String, private val host: Host, private val onDead: (Liv
         host.liveInterrupted()
     }
 
-    override fun onHeard(text: String) { host.liveHeard(text.trim()) }
+    override fun onHeard(text: String) {
+        synchronized(heardText) { heardText.append(text) }
+        lastHeardAt = SystemClock.elapsedRealtime()
+        host.liveHeard(text.trim())
+    }
 
     override fun onSaying(text: String) {
         saying.append(text)

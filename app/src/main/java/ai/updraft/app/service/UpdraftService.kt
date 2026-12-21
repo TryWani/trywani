@@ -528,8 +528,21 @@ class UpdraftService : AccessibilityService(), AgentHost {
         val good = check.verdict == TranscriptCheck.Verdict.GOOD
         // Noise often turns into a stray first sentence ("Excellent. Open YouTube"): an instant
         // command may start at any sentence.
-        val instantText = if (good) instantCommand(heard) else null
+        var instantText = if (good) instantCommand(heard) else null
         val instant = instantText != null
+        // An instant command with the user's own words in it ("search YouTube for lofi"): the
+        // on-device model mishears those ("loafy"). Live heard the same audio; its transcript is
+        // there ~0.1-0.3 s after they stop, so wait for it briefly and use it when it fits.
+        val instantPlan = instantText?.let(FastPath::plan)
+        val l0 = live
+        if (instantPlan != null && FastPath.carriesWords(instantPlan) && l0 != null && l0.ready && text != null) {
+            val t0 = SystemClock.elapsedRealtime()
+            val cloud = l0.transcript(LIVE_TRANSCRIPT_WAIT_MS)?.let(SpeechToText::withoutWakeWord)
+            val better = cloud?.let(::instantCommand)
+            val same = better != null && FastPath.plan(better)?.javaClass == instantPlan.javaClass
+            Log.i(TAG, "live transcript in ${SystemClock.elapsedRealtime() - t0}ms: ${if (same) "used" else if (cloud == null) "none" else "doesn't fit, kept on-device"}")
+            if (same) instantText = better
+        }
         Log.i(TAG, "voice route: ${check.verdict} (${check.reason}), ${if (instant) "instant" else if (!good) "cloud hears it" else "agent hears it"}: \"$heard\"")
 
         // Conversation mode: Live already heard every word; it answers or calls our agent. Instant
@@ -616,13 +629,22 @@ class UpdraftService : AccessibilityService(), AgentHost {
         override fun liveInterrupted() = handsFree.interrupted()
 
         override fun liveTurnOver(askedQuestion: Boolean) {
-            // A conversation: after any reply, a few seconds to follow up without the wake word.
-            // If nobody speaks, onNoCommand closes the session.
-            if (askedQuestion) handsFree.listenForFollowUp() else handsFree.listenForFollowUp(HandsFree.CONVERSATION_FOLLOW_UP_MS)
             val said = liveSaid
+            // Follow-up without the wake word only when Wani asked something. After a plain answer
+            // an open mic turns TV and room talk into replies (seen: "A 11th Stickman Clock" got
+            // answered out loud); "Hey Wani" starts the next turn instead.
+            if (askedQuestion) {
+                handsFree.listenForFollowUp()
+                main.post { bubble.setState(MicBubble.State.LISTENING); island.listening() }
+                return
+            }
+            live?.abandon()
+            live = null
+            handsFree.waitForWakeWord()
             main.post {
-                bubble.setState(MicBubble.State.LISTENING)
-                if (askedQuestion || said.isBlank()) island.listening() else island.finished(said, ok = true)
+                warmLive(500)
+                bubble.setState(MicBubble.State.IDLE)
+                if (said.isBlank()) island.hide() else island.finished(said, ok = true)
             }
         }
 
@@ -829,6 +851,8 @@ class UpdraftService : AccessibilityService(), AgentHost {
         private const val STOPPED = "Stopped."
         /** Longest speech worth treating as a command. */
         private const val MAX_SPEECH_MS = 10_000
+        /** How long an instant command waits for Live's (better) transcript of its free-text words. */
+        private const val LIVE_TRANSCRIPT_WAIT_MS = 600L
         @Volatile var instance: UpdraftService? = null
             private set
     }
